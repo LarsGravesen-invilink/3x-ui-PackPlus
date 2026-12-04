@@ -48,7 +48,12 @@ if [[ -z "$repo" ]]; then
 fi
 repo=$(normalize_repo "$repo") || { printf 'Укажите GitHub repository в формате OWNER/REPOSITORY.\n' >&2; exit 2; }
 
-command -v git >/dev/null 2>&1 || { printf 'Для удалённой установки необходима команда git.\n' >&2; exit 1; }
+[[ ${EUID:-$(id -u)} -eq 0 ]] || { printf 'Запустите установщик через sudo.\n' >&2; exit 1; }
+if ! command -v git >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y --no-install-recommends git
+fi
 temp_dir=$(mktemp -d /tmp/packplus-source.XXXXXX)
 trap 'rm -rf -- "$temp_dir"' EXIT
 git clone --depth 1 --branch "$ref" "https://github.com/$repo.git" "$temp_dir/source"
