@@ -153,25 +153,25 @@ write_access_state() {
     rm -f -- /var/log/packplus-update.log /usr/local/sbin/packplus /usr/local/sbin/packplus-update /usr/local/sbin/packplus-uninstall
     return
   fi
-  cat >"$access_file" <<EOF
-INSTALL_PANEL=${INSTALL_PANEL:-false}
-INSTALL_MANAGER=${INSTALL_MANAGER:-false}
-INSTALL_FILEUP=${INSTALL_FILEUP:-false}
-SITE_DOMAIN=${SITE_DOMAIN:-}
-PANEL_DOMAIN=${PANEL_DOMAIN:-}
-LINKS_DOMAIN=${LINKS_DOMAIN:-}
-LINKS_PATH=${LINKS_PATH:-}
-PANEL_PATH=${PANEL_PATH:-}
-PANEL_USER=${PANEL_USER:-}
-PANEL_PASSWORD=${PANEL_PASSWORD:-}
-MANAGER_DOMAIN=${MANAGER_DOMAIN:-}
-FILEUP_PANEL_DOMAIN=${FILEUP_PANEL_DOMAIN:-}
-FILEUP_PUBLIC_DOMAIN=${FILEUP_PUBLIC_DOMAIN:-}
-FILEUP_PANEL_PATH=${FILEUP_PANEL_PATH:-}
-ADMIN_PATH=${ADMIN_PATH:-}
-ADMIN_USERNAME=${ADMIN_USERNAME:-}
-ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
-EOF
+  {
+    printf 'INSTALL_PANEL=%q\n' "${INSTALL_PANEL:-false}"
+    printf 'INSTALL_MANAGER=%q\n' "${INSTALL_MANAGER:-false}"
+    printf 'INSTALL_FILEUP=%q\n' "${INSTALL_FILEUP:-false}"
+    printf 'SITE_DOMAIN=%q\n' "${SITE_DOMAIN:-}"
+    printf 'PANEL_DOMAIN=%q\n' "${PANEL_DOMAIN:-}"
+    printf 'LINKS_DOMAIN=%q\n' "${LINKS_DOMAIN:-}"
+    printf 'LINKS_PATH=%q\n' "${LINKS_PATH:-}"
+    printf 'PANEL_PATH=%q\n' "${PANEL_PATH:-}"
+    printf 'PANEL_USER=%q\n' "${PANEL_USER:-}"
+    printf 'PANEL_PASSWORD=%q\n' "${PANEL_PASSWORD:-}"
+    printf 'MANAGER_DOMAIN=%q\n' "${MANAGER_DOMAIN:-}"
+    printf 'FILEUP_PANEL_DOMAIN=%q\n' "${FILEUP_PANEL_DOMAIN:-}"
+    printf 'FILEUP_PUBLIC_DOMAIN=%q\n' "${FILEUP_PUBLIC_DOMAIN:-}"
+    printf 'FILEUP_PANEL_PATH=%q\n' "${FILEUP_PANEL_PATH:-}"
+    printf 'ADMIN_PATH=%q\n' "${ADMIN_PATH:-}"
+    printf 'ADMIN_USERNAME=%q\n' "${ADMIN_USERNAME:-}"
+    printf 'ADMIN_PASSWORD=%q\n' "${ADMIN_PASSWORD:-}"
+  } >"$access_file"
   chmod 600 "$access_file"
 }
 remove_panel() {
