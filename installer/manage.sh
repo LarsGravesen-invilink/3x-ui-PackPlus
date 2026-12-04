@@ -268,7 +268,7 @@ update_manager() {
   prepare_submanager_stage "$source" "$stage" >>"$log_file" 2>&1
   port=$(sed -nE 's/^PORT=(.*)$/\1/p' /etc/subscription-server/server.env | head -n1); path=$(sed -nE 's/^ADMIN_PATH=(.*)$/\1/p' /etc/subscription-server/server.env | head -n1)
   systemctl stop subscription-server.service; rm -rf -- "$backup"; mv /opt/subscription-server "$backup"; mv "$stage" /opt/subscription-server
-  if ! systemctl start subscription-server.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/$path/api/health >/dev/null; do sleep 1; done"; then
+  if ! systemctl start subscription-server.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/$path/api/health >/dev/null 2>&1; do sleep 1; done"; then
     systemctl stop subscription-server.service || true; rm -rf -- /opt/subscription-server; mv "$backup" /opt/subscription-server; systemctl start subscription-server.service || true; fail 'Обновление SubManager отменено: восстановлена предыдущая версия.'
   fi
   rm -rf -- "$backup"; trap - RETURN
@@ -284,7 +284,7 @@ update_fileup() {
   git clone --depth 1 https://github.com/LarsGravesen-invilink/File-Up-Share.git "$stage/app" >>"$log_file" 2>&1
   (cd "$stage/app"; npm install --no-audit --no-fund; printf 'VITE_PUBLIC_BASE_URL=https://%s\nVITE_PANEL_DOMAIN=%s\nVITE_PANEL_PATH=%s\n' "$FILEUP_PUBLIC_DOMAIN" "$FILEUP_PANEL_DOMAIN" "$panel_path" >.env.production; node -e 'const fs=require("fs"); const files=["src/components/pages/CreateSharePage.tsx","src/components/pages/CreateUploadPage.tsx","src/components/pages/MySharesPage.tsx","src/components/pages/MyUploadsPage.tsx"]; for (const file of files) { const source=fs.readFileSync(file,"utf8"); const next=source.replaceAll("window.location.origin +", "(import.meta.env.VITE_PUBLIC_BASE_URL || window.location.origin) +"); if (next===source) throw new Error(`Public URL marker was not found in ${file}`); fs.writeFileSync(file,next); } const apiFile="src/api.ts"; const apiSource=fs.readFileSync(apiFile,"utf8"); const apiNext=apiSource.replace("const API_BASE = '\''/api'\'';", "const isPanelHost = window.location.hostname === import.meta.env.VITE_PANEL_DOMAIN;\nconst API_BASE = isPanelHost ? import.meta.env.VITE_PANEL_PATH + '\''/api'\'' : '\''/api'\'';"); if (apiNext===apiSource) throw new Error("FileUpShare API base marker was not found"); fs.writeFileSync(apiFile,apiNext); const file="server/index.cjs"; const source=fs.readFileSync(file,"utf8"); const next=source.replace("app.listen(PORT, '\''0.0.0.0'\'', function()", "app.listen(PORT, '\''127.0.0.1'\'', function()"); if (next===source) throw new Error("FileUpShare listener marker was not found"); fs.writeFileSync(file,next);'; npm run build) >>"$log_file" 2>&1
   systemctl stop fileupshare.service; rm -rf -- "$backup"; mv /opt/fileupshare "$backup"; mv "$stage/app" /opt/fileupshare
-  if ! systemctl start fileupshare.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/api/state >/dev/null; do sleep 1; done"; then
+  if ! systemctl start fileupshare.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/api/state >/dev/null 2>&1; do sleep 1; done"; then
     systemctl stop fileupshare.service || true; rm -rf -- /opt/fileupshare; mv "$backup" /opt/fileupshare; systemctl start fileupshare.service || true; fail 'Обновление FileUpShare отменено: восстановлена предыдущая версия.'
   fi
   if [[ "$fileup_path_migration" == true ]]; then
