@@ -489,14 +489,12 @@ update_all() {
     update_step 'Сборка и переключение SubManager' update_manager "$source/project"
   fi
   if [[ ${INSTALL_FILEUP:-false} == true ]]; then
-    printf '  %s•%s Проверка маршрута FileUpShare' "$label" "$reset"
+    printf '  %s•%s Подготовка маршрута FileUpShare' "$label" "$reset"
     prepare_fileup_path_migration
     if [[ "$fileup_path_migration" == true ]]; then
       fileup_app_backup=/opt/.fileupshare.rollback
-      printf ' %sсоздан новый секретный путь%s\n' "$ok" "$reset"
-    else
-      printf ' %sсохранён текущий путь%s\n' "$ok" "$reset"
     fi
+    printf ' %sготово%s\n' "$ok" "$reset"
     update_step 'Сборка и переключение FileUpShare' update_fileup
     printf '  %s•%s Применение маршрута FileUpShare' "$label" "$reset"
     activate_fileup_path_migration
