@@ -9,6 +9,8 @@ project_file=$config_dir/project.env
 log_file=/var/log/packplus-update.log
 
 reset='' title='' label='' ok='' warn='' error='' muted='' interactive=false
+fileup_path_migration=false
+fileup_app_backup=''
 ui_init() {
   if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
     interactive=true
@@ -285,7 +287,88 @@ update_fileup() {
   if ! systemctl start fileupshare.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/api/state >/dev/null; do sleep 1; done"; then
     systemctl stop fileupshare.service || true; rm -rf -- /opt/fileupshare; mv "$backup" /opt/fileupshare; systemctl start fileupshare.service || true; fail 'Обновление FileUpShare отменено: восстановлена предыдущая версия.'
   fi
-  rm -rf -- "$backup"; trap - RETURN
+  if [[ "$fileup_path_migration" == true ]]; then
+    fileup_app_backup=$backup
+  else
+    rm -rf -- "$backup"
+  fi
+  trap - RETURN
+}
+random_path() {
+  openssl rand -hex 12
+}
+prepare_fileup_path_migration() {
+  [[ ${INSTALL_FILEUP:-false} == true ]] || return
+  if [[ -n ${FILEUP_PANEL_PATH:-} ]]; then
+    [[ "$FILEUP_PANEL_PATH" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || fail 'Сохранённый секретный путь FileUpShare имеет некорректный формат.'
+    return
+  fi
+  command -v openssl >/dev/null 2>&1 || fail 'Для безопасной миграции FileUpShare требуется openssl.'
+  FILEUP_PANEL_PATH=$(random_path)
+  [[ "$FILEUP_PANEL_PATH" =~ ^[A-Za-z0-9_-]{8,64}$ ]] || fail 'Не удалось сгенерировать секретный путь FileUpShare.'
+  fileup_path_migration=true
+  printf '[%s] generated FileUpShare secret path\n' "$(date -Is)" >>"$log_file"
+}
+write_fileup_panel_site() {
+  local target=$1
+  cat >"$target" <<EOF
+server {
+    listen 127.0.0.1:$FILEUP_BACKEND_PORT ssl proxy_protocol;
+    server_name $FILEUP_PANEL_DOMAIN;
+    real_ip_header proxy_protocol;
+    set_real_ip_from 127.0.0.1;
+    ssl_certificate /etc/letsencrypt/live/$FILEUP_PANEL_DOMAIN/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$FILEUP_PANEL_DOMAIN/privkey.pem;
+    client_max_body_size 0;
+    absolute_redirect off;
+    location = /$FILEUP_PANEL_PATH { return 308 /$FILEUP_PANEL_PATH/; }
+    location ^~ /$FILEUP_PANEL_PATH/ {
+        proxy_pass http://127.0.0.1:$FILEUP_PORT/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$subscription_server_connection_upgrade;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_request_buffering off;
+    }
+    location / { return 404; }
+}
+EOF
+}
+rollback_fileup_application() {
+  [[ -n "$fileup_app_backup" && -d "$fileup_app_backup" ]] || return
+  systemctl stop fileupshare.service || true
+  rm -rf -- /opt/fileupshare
+  mv "$fileup_app_backup" /opt/fileupshare
+  systemctl start fileupshare.service || true
+  fileup_app_backup=''
+}
+activate_fileup_path_migration() {
+  [[ "$fileup_path_migration" == true ]] || return
+  load_routing_fallbacks
+  [[ -n ${FILEUP_BACKEND_PORT:-} && -n ${FILEUP_PORT:-} && "$FILEUP_PANEL_DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || fail 'Не удалось определить существующий маршрут FileUpShare.'
+  local target backup candidate
+  target="/etc/nginx/sites-available/$FILEUP_PANEL_DOMAIN"
+  [[ -f "$target" ]] || fail 'Конфигурация Nginx панели FileUpShare не найдена.'
+  backup=$(mktemp "${target}.rollback.XXXXXX")
+  candidate=$(mktemp "${target}.new.XXXXXX")
+  cp -a "$target" "$backup"
+  write_fileup_panel_site "$candidate"
+  mv "$candidate" "$target"
+  if ! nginx -t >>"$log_file" 2>&1 || ! systemctl reload nginx; then
+    mv "$backup" "$target"
+    nginx -t >>"$log_file" 2>&1 && systemctl reload nginx || true
+    rollback_fileup_application
+    fail 'Миграция скрытого пути FileUpShare отменена: восстановлены прежние приложение и Nginx-конфигурация.'
+  fi
+  rm -f -- "$backup"
+  rm -rf -- "$fileup_app_backup"
+  fileup_app_backup=''
+  printf '[%s] migrated FileUpShare panel to its secret path\n' "$(date -Is)" >>"$log_file"
 }
 update_all() {
   load_state; [[ -r "$project_file" ]] || fail 'Не найден источник проекта для обновления. Переустановите PackPlus из публичного репозитория.'; source "$project_file"
@@ -296,8 +379,15 @@ update_all() {
   [[ -d "$source/project/submanager" && -f "$source/project/installer/manage.sh" ]] || fail 'Загружен неполный исходный код обновления.'
   update_panel
   update_manager "$source/project"
+  prepare_fileup_path_migration
   update_fileup
-  nginx -t >>"$log_file" 2>&1 && systemctl reload nginx
+  activate_fileup_path_migration
+  if ! nginx -t >>"$log_file" 2>&1; then
+    rollback_fileup_application
+    fail 'Проверка Nginx после обновления завершилась ошибкой.'
+  fi
+  systemctl reload nginx
+  write_access_state
   install -d -m 700 /usr/local/lib/packplus
   install -m 700 "$source/project/installer/manage.sh" /usr/local/lib/packplus/manage.sh
   printf '[%s] update completed\n' "$(date -Is)" >>"$log_file"
