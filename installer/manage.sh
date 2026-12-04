@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+config_dir=/etc/subscription-server
+access_file=$config_dir/access.env
+routing_file=$config_dir/routing.env
+project_file=$config_dir/project.env
+log_file=/var/log/packplus-update.log
+
+reset='' title='' label='' ok='' warn='' error='' muted='' interactive=false
+ui_init() {
+  if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+    interactive=true
+    reset=$'\033[0m'; title=$'\033[1;38;5;51m'; label=$'\033[1;38;5;51m'; ok=$'\033[1;38;5;46m'; warn=$'\033[1;38;5;226m'; error=$'\033[1;38;5;203m'; muted=$'\033[38;5;159m'
+  fi
+}
+line() { printf '%s' "$muted"; printf '─%.0s' {1..64}; printf '%s\n' "$reset"; }
+header() { [[ "$interactive" == true ]] && printf '\033[2J\033[H'; printf '%s' "$title"; printf '═%.0s' {1..64}; printf '%s\n%s3x-ui PackPlus%s\n' "$reset" "$title" "$reset"; printf '%s' "$title"; printf '═%.0s' {1..64}; printf '%s\n' "$reset"; }
+fail() { printf '%sОШИБКА%s %s\n' "$error" "$reset" "$*" >&2; exit 1; }
+need_root() { [[ ${EUID:-$(id -u)} -eq 0 ]] || fail 'Запустите команду через sudo.'; }
+load_state() {
+  [[ -r "$access_file" ]] || fail 'Установка 3x-ui PackPlus не найдена.'
+  # Files are created by this installer with mode 600 and are root-owned.
+  source "$access_file"
+  if [[ -r "$routing_file" ]]; then
+    source "$routing_file"
+  fi
+  if [[ -r "$project_file" ]]; then
+    source "$project_file"
+  fi
+}
+read_key() {
+  local key rest
+  IFS= read -rsn1 key
+  if [[ "$key" == $'\e' ]]; then
+    IFS= read -rsn2 -t 0.2 rest || true
+    case "$rest" in '[A') printf up ;; '[B') printf down ;; *) printf other ;; esac
+  elif [[ -z "$key" ]]; then
+    printf enter
+  elif [[ "$key" == q || "$key" == Q ]]; then
+    printf exit
+  else
+    printf other
+  fi
+}
+certificate_remove() {
+  local domain=$1
+  [[ -n "$domain" ]] || return 0
+  if command -v certbot >/dev/null 2>&1; then
+    certbot delete --non-interactive --cert-name "$domain" >>"$log_file" 2>&1 || true
+  fi
+  rm -rf -- "/etc/letsencrypt/live/$domain" "/etc/letsencrypt/archive/$domain"
+  rm -f -- "/etc/letsencrypt/renewal/$domain.conf"
+}
+remove_nginx_site() {
+  local domain=$1
+  [[ -n "$domain" ]] || return 0
+  rm -f -- "/etc/nginx/sites-enabled/$domain" "/etc/nginx/sites-available/$domain"
+  certificate_remove "$domain"
+}
+port_from_site() {
+  local domain=$1
+  sed -nE 's/^[[:space:]]*listen 127\.0\.0\.1:([0-9]+) ssl proxy_protocol;.*/\1/p' "/etc/nginx/sites-available/$domain" 2>/dev/null | head -n1
+}
+load_routing_fallbacks() {
+  : "${SITE_BACKEND_PORT:=$(port_from_site "${SITE_DOMAIN:-}")}"; : "${PANEL_BACKEND_PORT:=$(port_from_site "${PANEL_DOMAIN:-}")}"; : "${LINKS_BACKEND_PORT:=$(port_from_site "${LINKS_DOMAIN:-}")}"; : "${MANAGER_BACKEND_PORT:=$(port_from_site "${MANAGER_DOMAIN:-}")}"; : "${FILEUP_BACKEND_PORT:=$(port_from_site "${FILEUP_PANEL_DOMAIN:-}")}" 
+  if [[ -z ${PANEL_PORT:-} && -n ${PANEL_DOMAIN:-} ]]; then PANEL_PORT=$(sed -nE 's/.*proxy_pass http:\/\/127\.0\.0\.1:([0-9]+);.*/\1/p' "/etc/nginx/sites-available/$PANEL_DOMAIN" | head -n1); fi
+  if [[ -z ${LINKS_PORT:-} && -n ${LINKS_DOMAIN:-} ]]; then LINKS_PORT=$(sed -nE 's/.*proxy_pass http:\/\/127\.0\.0\.1:([0-9]+);.*/\1/p' "/etc/nginx/sites-available/$LINKS_DOMAIN" | head -n1); fi
+  if [[ -z ${APP_PORT:-} && -n ${MANAGER_DOMAIN:-} ]]; then APP_PORT=$(sed -nE 's/.*proxy_pass http:\/\/127\.0\.0\.1:([0-9]+);.*/\1/p' "/etc/nginx/sites-available/$MANAGER_DOMAIN" | head -n1); fi
+  if [[ -z ${FILEUP_PORT:-} && -n ${FILEUP_PANEL_DOMAIN:-} ]]; then FILEUP_PORT=$(sed -nE 's/.*proxy_pass http:\/\/127\.0\.0\.1:([0-9]+);.*/\1/p' "/etc/nginx/sites-available/$FILEUP_PANEL_DOMAIN" | head -n1); fi
+}
+rebuild_stream() {
+  local enabled=false names=() domain
+  [[ ${INSTALL_PANEL:-false} == true ]] && { enabled=true; names+=("$SITE_DOMAIN" "$PANEL_DOMAIN" "$LINKS_DOMAIN"); }
+  [[ ${INSTALL_MANAGER:-false} == true ]] && { enabled=true; names+=("$MANAGER_DOMAIN"); }
+  [[ ${INSTALL_FILEUP:-false} == true ]] && { enabled=true; names+=("$FILEUP_PANEL_DOMAIN" "$FILEUP_PUBLIC_DOMAIN"); }
+  if [[ "$enabled" != true ]]; then
+    rm -f /etc/nginx/stream-enabled/subscription-server.conf /etc/nginx/sites-enabled/00-subscription-server.conf /etc/nginx/sites-enabled/80-subscription-server.conf /etc/nginx/sites-available/00-subscription-server.conf /etc/nginx/sites-available/80-subscription-server.conf
+    nginx -t && systemctl reload nginx || true
+    return
+  fi
+  load_routing_fallbacks
+  [[ -n ${SITE_BACKEND_PORT:-} || ${INSTALL_PANEL:-false} != true ]] || fail 'Не удалось определить маршруты 3x-ui для удаления.'
+  [[ -n ${MANAGER_BACKEND_PORT:-} || ${INSTALL_MANAGER:-false} != true ]] || fail 'Не удалось определить маршруты SubManager для удаления.'
+  [[ -n ${FILEUP_BACKEND_PORT:-} || ${INSTALL_FILEUP:-false} != true ]] || fail 'Не удалось определить маршруты FileUpShare для удаления.'
+  install -d -m 755 /etc/nginx/stream-enabled /etc/nginx/sites-available /etc/nginx/sites-enabled
+  cat >/etc/nginx/stream-enabled/subscription-server.conf <<EOF
+map \$ssl_preread_server_name \$subscription_server_sni_backend {
+EOF
+  [[ ${INSTALL_PANEL:-false} == true ]] && printf '    "%s" site_tls_backend;\n    "%s" panel_tls_backend;\n    "%s" links_tls_backend;\n' "$SITE_DOMAIN" "$PANEL_DOMAIN" "$LINKS_DOMAIN" >>/etc/nginx/stream-enabled/subscription-server.conf
+  [[ ${INSTALL_MANAGER:-false} == true ]] && printf '    "%s" manager_tls_backend;\n' "$MANAGER_DOMAIN" >>/etc/nginx/stream-enabled/subscription-server.conf
+  [[ ${INSTALL_FILEUP:-false} == true ]] && printf '    "%s" fileup_panel_tls_backend;\n    "%s" fileup_public_tls_backend;\n' "$FILEUP_PANEL_DOMAIN" "$FILEUP_PUBLIC_DOMAIN" >>/etc/nginx/stream-enabled/subscription-server.conf
+  cat >>/etc/nginx/stream-enabled/subscription-server.conf <<EOF
+    default reject_unknown_sni;
+}
+EOF
+  [[ ${INSTALL_PANEL:-false} == true ]] && printf 'upstream site_tls_backend { server 127.0.0.1:%s; }\nupstream panel_tls_backend { server 127.0.0.1:%s; }\nupstream links_tls_backend { server 127.0.0.1:%s; }\n' "$SITE_BACKEND_PORT" "$PANEL_BACKEND_PORT" "$LINKS_BACKEND_PORT" >>/etc/nginx/stream-enabled/subscription-server.conf
+  [[ ${INSTALL_MANAGER:-false} == true ]] && printf 'upstream manager_tls_backend { server 127.0.0.1:%s; }\n' "$MANAGER_BACKEND_PORT" >>/etc/nginx/stream-enabled/subscription-server.conf
+  [[ ${INSTALL_FILEUP:-false} == true ]] && printf 'upstream fileup_panel_tls_backend { server 127.0.0.1:%s; }\nupstream fileup_public_tls_backend { server 127.0.0.1:%s; }\n' "$FILEUP_BACKEND_PORT" "$FILEUP_BACKEND_PORT" >>/etc/nginx/stream-enabled/subscription-server.conf
+  cat >>/etc/nginx/stream-enabled/subscription-server.conf <<'EOF'
+upstream reject_unknown_sni { server unix:/run/subscription-server-reject.sock; }
+server { listen 443; listen [::]:443; proxy_protocol on; ssl_preread on; proxy_pass $subscription_server_sni_backend; }
+EOF
+  cat >/etc/nginx/sites-available/00-subscription-server.conf <<'EOF'
+map $http_upgrade $subscription_server_connection_upgrade { default upgrade; '' close; }
+EOF
+  printf 'server { listen 80; listen [::]:80; server_name %s; return 301 https://$host$request_uri; }\n' "${names[*]}" >/etc/nginx/sites-available/80-subscription-server.conf
+  ln -sfn /etc/nginx/sites-available/00-subscription-server.conf /etc/nginx/sites-enabled/00-subscription-server.conf
+  ln -sfn /etc/nginx/sites-available/80-subscription-server.conf /etc/nginx/sites-enabled/80-subscription-server.conf
+  nginx -t
+  systemctl reload nginx
+}
+purge_managed_packages() {
+  local -a packages=()
+  [[ -n ${PACKPLUS_PACKAGES:-} ]] && read -r -a packages <<<"$PACKPLUS_PACKAGES"
+  if ((${#packages[@]})); then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y "${packages[@]}" >>"$log_file" 2>&1 || true
+  fi
+  if [[ ${PACKPLUS_NODE_SOURCE:-false} == true ]]; then
+    rm -f -- /etc/apt/sources.list.d/nodesource.list /etc/apt/keyrings/nodesource.gpg
+  fi
+}
+
+write_access_state() {
+  if [[ ${INSTALL_PANEL:-false} != true && ${INSTALL_MANAGER:-false} != true && ${INSTALL_FILEUP:-false} != true ]]; then
+    purge_managed_packages
+    rm -rf -- "$config_dir" /usr/local/lib/packplus /var/backups/packplus
+    rm -f -- /var/log/packplus-update.log /usr/local/sbin/packplus /usr/local/sbin/packplus-update /usr/local/sbin/packplus-uninstall
+    return
+  fi
+  cat >"$access_file" <<EOF
+INSTALL_PANEL=${INSTALL_PANEL:-false}
+INSTALL_MANAGER=${INSTALL_MANAGER:-false}
+INSTALL_FILEUP=${INSTALL_FILEUP:-false}
+SITE_DOMAIN=${SITE_DOMAIN:-}
+PANEL_DOMAIN=${PANEL_DOMAIN:-}
+LINKS_DOMAIN=${LINKS_DOMAIN:-}
+LINKS_PATH=${LINKS_PATH:-}
+PANEL_PATH=${PANEL_PATH:-}
+PANEL_USER=${PANEL_USER:-}
+PANEL_PASSWORD=${PANEL_PASSWORD:-}
+MANAGER_DOMAIN=${MANAGER_DOMAIN:-}
+FILEUP_PANEL_DOMAIN=${FILEUP_PANEL_DOMAIN:-}
+FILEUP_PUBLIC_DOMAIN=${FILEUP_PUBLIC_DOMAIN:-}
+ADMIN_PATH=${ADMIN_PATH:-}
+ADMIN_USERNAME=${ADMIN_USERNAME:-}
+ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+EOF
+  chmod 600 "$access_file"
+}
+remove_panel() {
+  systemctl disable --now x-ui.service >>"$log_file" 2>&1 || true
+  remove_nginx_site "$SITE_DOMAIN"; remove_nginx_site "$PANEL_DOMAIN"; remove_nginx_site "$LINKS_DOMAIN"
+  rm -rf -- /etc/x-ui /usr/local/x-ui /etc/3x-ui-plus.env
+  rm -f -- /etc/systemd/system/x-ui.service /lib/systemd/system/x-ui.service
+  rm -f -- "$config_dir/panel.env"
+  INSTALL_PANEL=false; SITE_DOMAIN=''; PANEL_DOMAIN=''; LINKS_DOMAIN=''; LINKS_PATH=''; PANEL_PATH=''; PANEL_USER=''; PANEL_PASSWORD=''; SITE_BACKEND_PORT=''; PANEL_BACKEND_PORT=''; LINKS_BACKEND_PORT=''; PANEL_PORT=''; LINKS_PORT=''
+}
+remove_manager() {
+  systemctl disable --now subscription-server.service >>"$log_file" 2>&1 || true
+  remove_nginx_site "$MANAGER_DOMAIN"
+  rm -f -- /etc/systemd/system/subscription-server.service
+  rm -rf -- /opt/subscription-server /var/lib/subscription-server
+  runuser -u postgres -- dropdb --if-exists subscription_server >>"$log_file" 2>&1 || true
+  runuser -u postgres -- dropuser --if-exists subscription_server >>"$log_file" 2>&1 || true
+  id -u subscription-server >/dev/null 2>&1 && userdel subscription-server >>"$log_file" 2>&1 || true
+  swapoff /swapfile.packplus >>"$log_file" 2>&1 || true
+  rm -f -- /swapfile.packplus
+  sed -i '\|^/swapfile\.packplus[[:space:]]|d' /etc/fstab
+  rm -f -- "$config_dir/server.env"
+  INSTALL_MANAGER=false; MANAGER_DOMAIN=''; ADMIN_PATH=''; ADMIN_USERNAME=''; ADMIN_PASSWORD=''; MANAGER_BACKEND_PORT=''; APP_PORT=''
+}
+remove_fileup() {
+  systemctl disable --now fileupshare.service >>"$log_file" 2>&1 || true
+  remove_nginx_site "$FILEUP_PANEL_DOMAIN"; remove_nginx_site "$FILEUP_PUBLIC_DOMAIN"
+  rm -f -- /etc/systemd/system/fileupshare.service
+  rm -rf -- /opt/fileupshare /var/lib/fileupshare /etc/fileupshare
+  INSTALL_FILEUP=false; FILEUP_PANEL_DOMAIN=''; FILEUP_PUBLIC_DOMAIN=''; FILEUP_BACKEND_PORT=''; FILEUP_PORT=''
+}
+remove_selected() {
+  local item
+  touch "$log_file"; chmod 600 "$log_file"
+  for item in "$@"; do
+    case "$item" in panel) remove_panel ;; manager) remove_manager ;; fileup) remove_fileup ;; esac
+  done
+  systemctl daemon-reload
+  [[ ${INSTALL_PANEL:-false} == true || ${INSTALL_MANAGER:-false} == true ]] || rm -rf -- /var/www/3x-ui-packplus
+  rebuild_stream
+  write_access_state
+}
+choose_uninstall() {
+  local choices=() selected=0 key item
+  [[ ${INSTALL_PANEL:-false} == true ]] && choices+=(panel)
+  [[ ${INSTALL_MANAGER:-false} == true ]] && choices+=(manager)
+  [[ ${INSTALL_FILEUP:-false} == true ]] && choices+=(fileup)
+  ((${#choices[@]})) || fail 'Нет установленных компонентов PackPlus.'
+  while :; do
+    header; printf '%sУдаление компонентов%s\n' "$title" "$reset"; line; printf '%sВыберите компонент для полного удаления:%s\n\n' "$warn" "$reset"
+    local index=0 marker cursor
+    for item in "${choices[@]}"; do
+      [[ $selected -eq $index ]] && cursor="${ok}❯${reset}" || cursor=' '
+      case "$item" in panel) marker='3x-ui: панель, сайт и подписки' ;; manager) marker='SubManager: панель и база данных' ;; fileup) marker='FileUpShare: приложение и загруженные файлы' ;; esac
+      printf '%s  %s%s%s\n' "$cursor" "$label" "$marker" "$reset"; index=$((index + 1))
+    done
+    [[ $selected -eq $index ]] && cursor="${ok}❯${reset}" || cursor=' '; printf '%s  %sУдалить всё%s\n' "$cursor" "$label" "$reset"; index=$((index + 1))
+    [[ $selected -eq $index ]] && cursor="${ok}❯${reset}" || cursor=' '; printf '%s  %sОтмена%s\n' "$cursor" "$label" "$reset"
+    printf '\n%s↑ ↓ — перемещение    Enter — выбрать    Q — выход%s\n' "$muted" "$reset"
+    key=$(read_key)
+    case "$key" in up) selected=$(((selected + index) % (index + 1))) ;; down) selected=$(((selected + 1) % (index + 1))) ;; exit) exit 0 ;; enter) break ;; esac
+  done
+  if [[ $selected -eq $(( ${#choices[@]} + 1 )) ]]; then
+    UNINSTALL_SELECTION=''
+    return 0
+  fi
+  if [[ $selected -eq ${#choices[@]} ]]; then
+    UNINSTALL_SELECTION="${choices[*]}"
+  else
+    UNINSTALL_SELECTION="${choices[$selected]}"
+  fi
+}
+confirm_remove() {
+  local selected=0 key
+  while :; do
+    header; printf '%sПодтверждение удаления%s\n' "$title" "$reset"; line; printf '%sБудут безвозвратно удалены данные выбранных компонентов. Продолжить?%s\n\n' "$error" "$reset"
+    [[ $selected -eq 0 ]] && printf '%s❯%s  %sОтмена%s\n' "$ok" "$reset" "$label" "$reset" || printf '   %sОтмена%s\n' "$label" "$reset"
+    [[ $selected -eq 1 ]] && printf '%s❯%s  %sУдалить выбранное%s\n' "$ok" "$reset" "$label" "$reset" || printf '   %sУдалить выбранное%s\n' "$label" "$reset"
+    key=$(read_key); case "$key" in up|down) selected=$((1-selected)) ;; exit) exit 0 ;; enter) [[ $selected -eq 1 ]] && return 0 || exit 0 ;; esac
+  done
+}
+update_panel() {
+  [[ ${INSTALL_PANEL:-false} == true ]] || return
+  [[ -x /usr/local/x-ui/x-ui && -s /etc/x-ui/x-ui.db ]] || { printf '3x-ui пропущен: служебные файлы не найдены.\n' >>"$log_file"; return; }
+  install -d -m 700 /var/backups/packplus
+  local backup
+  backup="/var/backups/packplus/x-ui.db.$(date +%s)"
+  cp -a /etc/x-ui/x-ui.db "$backup"
+  if ! timeout 900 /usr/local/x-ui/x-ui update >>"$log_file" 2>&1; then
+    cp -a "$backup" /etc/x-ui/x-ui.db
+    systemctl restart x-ui.service || true
+    fail 'Не удалось безопасно обновить 3x-ui: восстановлена прежняя база конфигурации.'
+  fi
+  systemctl restart x-ui.service
+}
+prepare_submanager_stage() {
+  local source=$1 stage=$2 drizzle_config
+  install -d -m 750 -o root -g subscription-server "$stage"
+  tar --exclude-vcs --exclude=node_modules --exclude=.next -C "$source/submanager" -cf - . | tar -C "$stage" -xf -
+  cp /etc/subscription-server/server.env "$stage/.env"
+  local admin_path; admin_path=$(sed -nE 's/^ADMIN_PATH=(.*)$/\1/p' /etc/subscription-server/server.env | head -n1)
+  node -e 'const fs=require("fs"); const [file,path]=process.argv.slice(1); const marker="const nextConfig: NextConfig = {"; const source=fs.readFileSync(file,"utf8"); if (!source.includes(marker)) throw new Error("SubManager next.config.ts marker не найден"); const prefix=`const configuredPath = process.env.ADMIN_PATH?.trim() ?? "";\nconst adminPath = configuredPath ? \`/\${configuredPath.replace(/^\\/+|\\/+$/g, "")}\` : "";\n\n`; fs.writeFileSync(file, source.replace(marker, prefix + marker + "\n  basePath: adminPath,"));' "$stage/next.config.ts" "$admin_path"
+  (cd "$stage"; NODE_OPTIONS='--dns-result-order=ipv4first --max-old-space-size=768' npm ci --include=dev --no-audit --no-fund; set -a; . ./.env; set +a; drizzle_config=$(mktemp /tmp/submanager-update.XXXXXX.json); jq -n --arg schema "$stage/src/db/schema.ts" --arg url "$DATABASE_URL" '{dialect:"postgresql",schema:$schema,dbCredentials:{url:$url}}' >"$drizzle_config"; ./node_modules/.bin/drizzle-kit push --config "$drizzle_config" --force; rm -f "$drizzle_config"; NODE_OPTIONS='--dns-result-order=ipv4first --max-old-space-size=768' npm run build)
+  install -d -m 750 -o root -g subscription-server "$stage/.next/standalone/.next"
+  cp -a "$stage/.next/static" "$stage/.next/standalone/.next/static"
+  install -d -m 750 -o root -g subscription-server "$stage/.next/standalone/public"
+  cp -a "$stage/public/." "$stage/.next/standalone/public/"
+  chown -R root:subscription-server "$stage"; chmod -R u=rwX,g=rX,o= "$stage"; chmod o+x "$stage" "$stage/.next" "$stage/.next/standalone" "$stage/.next/standalone/.next"
+}
+update_manager() {
+  [[ ${INSTALL_MANAGER:-false} == true ]] || return
+  local source=$1 stage backup port path
+  [[ -r /etc/subscription-server/server.env ]] || fail 'Файл конфигурации SubManager не найден.'
+  stage=$(mktemp -d /opt/.subscription-server.update.XXXXXX); backup=/opt/.subscription-server.rollback
+  trap 'rm -rf -- "$stage"' RETURN
+  prepare_submanager_stage "$source" "$stage" >>"$log_file" 2>&1
+  port=$(sed -nE 's/^PORT=(.*)$/\1/p' /etc/subscription-server/server.env | head -n1); path=$(sed -nE 's/^ADMIN_PATH=(.*)$/\1/p' /etc/subscription-server/server.env | head -n1)
+  systemctl stop subscription-server.service; rm -rf -- "$backup"; mv /opt/subscription-server "$backup"; mv "$stage" /opt/subscription-server
+  if ! systemctl start subscription-server.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/$path/api/health >/dev/null; do sleep 1; done"; then
+    systemctl stop subscription-server.service || true; rm -rf -- /opt/subscription-server; mv "$backup" /opt/subscription-server; systemctl start subscription-server.service || true; fail 'Обновление SubManager отменено: восстановлена предыдущая версия.'
+  fi
+  rm -rf -- "$backup"; trap - RETURN
+}
+update_fileup() {
+  [[ ${INSTALL_FILEUP:-false} == true ]] || return
+  local stage backup port
+  port=${FILEUP_PORT:-}; [[ -n "$port" ]] || fail 'Не удалось определить внутренний порт FileUpShare.'
+  stage=$(mktemp -d /opt/.fileupshare.update.XXXXXX); backup=/opt/.fileupshare.rollback
+  trap 'rm -rf -- "$stage"' RETURN
+  git clone --depth 1 https://github.com/LarsGravesen-invilink/File-Up-Share.git "$stage/app" >>"$log_file" 2>&1
+  (cd "$stage/app"; npm install --no-audit --no-fund; printf 'VITE_PUBLIC_BASE_URL=https://%s\n' "$FILEUP_PUBLIC_DOMAIN" >.env.production; node -e 'const fs=require("fs"); const files=["src/components/pages/CreateSharePage.tsx","src/components/pages/CreateUploadPage.tsx","src/components/pages/MySharesPage.tsx","src/components/pages/MyUploadsPage.tsx"]; for (const file of files) { const source=fs.readFileSync(file,"utf8"); const next=source.replaceAll("window.location.origin +", "(import.meta.env.VITE_PUBLIC_BASE_URL || window.location.origin) +"); if (next===source) throw new Error(`Public URL marker was not found in ${file}`); fs.writeFileSync(file,next); } const file="server/index.cjs"; const source=fs.readFileSync(file,"utf8"); const next=source.replace("app.listen(PORT, '\''0.0.0.0'\'', function()", "app.listen(PORT, '\''127.0.0.1'\'', function()"); if (next===source) throw new Error("FileUpShare listener marker was not found"); fs.writeFileSync(file,next);'; npm run build) >>"$log_file" 2>&1
+  systemctl stop fileupshare.service; rm -rf -- "$backup"; mv /opt/fileupshare "$backup"; mv "$stage/app" /opt/fileupshare
+  if ! systemctl start fileupshare.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/api/state >/dev/null; do sleep 1; done"; then
+    systemctl stop fileupshare.service || true; rm -rf -- /opt/fileupshare; mv "$backup" /opt/fileupshare; systemctl start fileupshare.service || true; fail 'Обновление FileUpShare отменено: восстановлена предыдущая версия.'
+  fi
+  rm -rf -- "$backup"; trap - RETURN
+}
+update_all() {
+  load_state; [[ -r "$project_file" ]] || fail 'Не найден источник проекта для обновления. Переустановите PackPlus из публичного репозитория.'; source "$project_file"
+  [[ ${PROJECT_REPO:-} =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && ${PROJECT_REF:-} =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || fail 'Некорректные данные источника обновления.'
+  touch "$log_file"; chmod 600 "$log_file"; printf '\n[%s] update started\n' "$(date -Is)" >>"$log_file"
+  local source; source=$(mktemp -d /tmp/packplus-update.XXXXXX); trap 'rm -rf -- "$source"' RETURN
+  git clone --depth 1 --branch "$PROJECT_REF" "https://github.com/$PROJECT_REPO.git" "$source/project" >>"$log_file" 2>&1
+  [[ -d "$source/project/submanager" && -f "$source/project/installer/manage.sh" ]] || fail 'Загружен неполный исходный код обновления.'
+  update_panel
+  update_manager "$source/project"
+  update_fileup
+  nginx -t >>"$log_file" 2>&1 && systemctl reload nginx
+  install -d -m 700 /usr/local/lib/packplus
+  install -m 700 "$source/project/installer/manage.sh" /usr/local/lib/packplus/manage.sh
+  printf '[%s] update completed\n' "$(date -Is)" >>"$log_file"
+  trap - RETURN; rm -rf -- "$source"
+}
+main() {
+  need_root; ui_init
+  case "${1:-}" in
+    uninstall|remove)
+      load_state
+      UNINSTALL_SELECTION=''
+      choose_uninstall
+      [[ -n "$UNINSTALL_SELECTION" ]] || exit 0
+      confirm_remove
+      read -r -a selected_items <<<"$UNINSTALL_SELECTION"
+      remove_selected "${selected_items[@]}"
+      header
+      printf '%sУдаление завершено%s\n' "$ok" "$reset"
+      ;;
+    update) update_all ;;
+    *) printf 'Использование: %s {update|uninstall}\n' "${0##*/}" >&2; exit 2 ;;
+  esac
+}
+main "$@"

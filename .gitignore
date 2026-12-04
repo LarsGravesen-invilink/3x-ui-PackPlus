@@ -1,0 +1,11 @@
+# Local release upload staging; never commit binary release assets.
+.release-assets/
+
+# Build and runtime output
+node_modules/
+.next/
+out/
+coverage/
+*.log
+.env
+.env.local
