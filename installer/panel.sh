@@ -289,8 +289,11 @@ server {
     set_real_ip_from 127.0.0.1;
     ssl_certificate /etc/letsencrypt/live/$fileup_panel_domain/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$fileup_panel_domain/privkey.pem;
+    root $site_root;
+    index index.html;
     client_max_body_size 0;
     absolute_redirect off;
+    location = / { try_files /index.html =404; }
     location = /$fileup_panel_path { return 308 /$fileup_panel_path/; }
     location ^~ /$fileup_panel_path/ {
         proxy_pass http://127.0.0.1:$fileup_port/;
@@ -330,6 +333,7 @@ write_landing_pages() {
   local -a roots=()
   has_panel && roots+=("$site_root")
   has_manager && roots+=("$manager_root")
+  has_fileup && roots+=("$site_root")
   for root in "${roots[@]}"; do
     install -d -m 755 "$root"
     if [[ "$landing_page_mode" == custom ]]; then

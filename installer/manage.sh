@@ -7,6 +7,7 @@ access_file=$config_dir/access.env
 routing_file=$config_dir/routing.env
 project_file=$config_dir/project.env
 log_file=/var/log/packplus-update.log
+landing_root=/var/www/3x-ui-packplus
 
 reset='' title='' label='' ok='' warn='' error='' muted='' interactive=false
 fileup_path_migration=false
@@ -174,6 +175,61 @@ write_access_state() {
   } >"$access_file"
   chmod 600 "$access_file"
 }
+write_packplus_viewer() {
+  cat >/usr/local/sbin/packplus <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+case "${1:-show}" in
+  show|'') ;;
+  update) exec /usr/local/lib/packplus/manage.sh update ;;
+  uninstall|remove) exec /usr/local/lib/packplus/manage.sh uninstall ;;
+  *) printf 'Использование: %s [show|update|uninstall]\n' "${0##*/}" >&2; exit 2 ;;
+esac
+
+access_file=/etc/subscription-server/access.env
+[[ ${EUID:-$(id -u)} -eq 0 ]] || { printf 'Запустите команду через sudo: sudo packplus\n' >&2; exit 1; }
+[[ -r "$access_file" ]] || { printf 'Данные доступа 3x-ui PackPlus не найдены.\n' >&2; exit 1; }
+source "$access_file"
+
+line() { printf '════════════════════════════════════════════════════════════════\n'; }
+block() {
+  local heading=$1
+  shift
+  printf '\n'; line; printf '%s\n' "$heading"; printf '────────────────────────────────────────────────────────────────\n'
+  while (($#)); do printf '  %s\n' "$1"; shift; done
+  line
+}
+
+printf '3x-ui PackPlus — данные доступа\n'; line
+if [[ ${INSTALL_PANEL:-false} == true ]]; then
+  block '3x-ui: панель, заглушка и подписки' \
+    "Сайт и заглушка: https://$SITE_DOMAIN/" \
+    "Панель 3x-ui: https://$PANEL_DOMAIN/$PANEL_PATH/" \
+    "Подписки клиентов: https://$LINKS_DOMAIN/$LINKS_PATH/<Sub-ID>" \
+    "Логин: $PANEL_USER" \
+    "Пароль: $PANEL_PASSWORD" \
+    'Страница-заглушка: /var/www/3x-ui-packplus/index.html'
+fi
+if [[ ${INSTALL_MANAGER:-false} == true ]]; then
+  block 'SubManager: панель и заглушка' \
+    "Сайт и заглушка: https://$MANAGER_DOMAIN/" \
+    "Панель SubManager: https://$MANAGER_DOMAIN/$ADMIN_PATH/" \
+    "Логин: $ADMIN_USERNAME" \
+    "Пароль: $ADMIN_PASSWORD" \
+    'Страница-заглушка: /var/www/3x-ui-packplus/index.html'
+fi
+if [[ ${INSTALL_FILEUP:-false} == true ]]; then
+  fileup_url="https://$FILEUP_PANEL_DOMAIN/"
+  [[ -n ${FILEUP_PANEL_PATH:-} ]] && fileup_url="https://$FILEUP_PANEL_DOMAIN/$FILEUP_PANEL_PATH/"
+  block 'FileUpShare: панель управления' \
+    "Панель FileUpShare: $fileup_url" \
+    'Логин и пароль: задаются при первом входе'
+fi
+printf '\nВнимание! Скопируйте и сохраните эти данные перед выходом.\n'
+EOF
+  chmod 700 /usr/local/sbin/packplus
+}
 remove_panel() {
   systemctl disable --now x-ui.service >>"$log_file" 2>&1 || true
   remove_nginx_site "$SITE_DOMAIN"; remove_nginx_site "$PANEL_DOMAIN"; remove_nginx_site "$LINKS_DOMAIN"
@@ -331,6 +387,18 @@ prepare_fileup_path_migration() {
   fileup_path_migration=true
   printf '[%s] generated FileUpShare secret path\n' "$(date -Is)" >>"$log_file"
 }
+ensure_fileup_landing() {
+  [[ -s "$landing_root/index.html" ]] && return
+  install -d -m 755 "$landing_root"
+  cat >"$landing_root/index.html" <<'EOF'
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Сайт в разработке</title><style>:root{color-scheme:dark;font-family:Inter,system-ui,sans-serif;background:#080b12;color:#eff5ff}*{box-sizing:border-box}body{min-height:100vh;margin:0;display:grid;place-items:center;padding:2rem;background:radial-gradient(circle at 15% 15%,#164668,transparent 34rem),radial-gradient(circle at 85% 85%,#30256e,transparent 34rem),#080b12}.card{width:min(100%,46rem);padding:clamp(2rem,7vw,5rem);border:1px solid #31516d;background:#0d1522cc;box-shadow:0 2rem 6rem #0008}.mark{width:.7rem;height:.7rem;border-radius:50%;background:#8df2bc;box-shadow:0 0 1rem #8df2bc;margin-bottom:2rem}p{color:#b7c4d9;line-height:1.7}h1{font-size:clamp(2.5rem,8vw,5rem);line-height:.95;margin:0 0 1.5rem;letter-spacing:-.06em}</style></head>
+<body><main class="card"><div class="mark"></div><h1>Сайт<br>в разработке.</h1><p>Мы готовим новый цифровой опыт. Скоро здесь появится всё самое важное.</p></main></body>
+</html>
+EOF
+  chmod 644 "$landing_root/index.html"
+}
 write_fileup_panel_site() {
   local target=$1
   cat >"$target" <<EOF
@@ -341,8 +409,11 @@ server {
     set_real_ip_from 127.0.0.1;
     ssl_certificate /etc/letsencrypt/live/$FILEUP_PANEL_DOMAIN/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$FILEUP_PANEL_DOMAIN/privkey.pem;
+    root $landing_root;
+    index index.html;
     client_max_body_size 0;
     absolute_redirect off;
+    location = / { try_files /index.html =404; }
     location = /$FILEUP_PANEL_PATH { return 308 /$FILEUP_PANEL_PATH/; }
     location ^~ /$FILEUP_PANEL_PATH/ {
         proxy_pass http://127.0.0.1:$FILEUP_PORT/;
@@ -370,7 +441,7 @@ rollback_fileup_application() {
   fileup_app_backup=''
 }
 activate_fileup_path_migration() {
-  [[ "$fileup_path_migration" == true ]] || return
+  [[ ${INSTALL_FILEUP:-false} == true ]] || return
   load_routing_fallbacks
   [[ -n ${FILEUP_BACKEND_PORT:-} && -n ${FILEUP_PORT:-} && "$FILEUP_PANEL_DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || fail 'Не удалось определить существующий маршрут FileUpShare.'
   local target backup candidate
@@ -379,6 +450,7 @@ activate_fileup_path_migration() {
   backup=$(mktemp "${target}.rollback.XXXXXX")
   candidate=$(mktemp "${target}.new.XXXXXX")
   cp -a "$target" "$backup"
+  ensure_fileup_landing
   write_fileup_panel_site "$candidate"
   mv "$candidate" "$target"
   if ! nginx -t >>"$log_file" 2>&1 || ! systemctl reload nginx; then
@@ -403,6 +475,13 @@ update_all() {
   local source; source=$(mktemp -d /tmp/packplus-update.XXXXXX); trap 'rm -rf -- "$source"' RETURN
   update_step 'Загрузка выбранной версии из GitHub' git clone --depth 1 --branch "$PROJECT_REF" "https://github.com/$PROJECT_REPO.git" "$source/project"
   [[ -d "$source/project/submanager" && -f "$source/project/installer/manage.sh" ]] || fail 'Загружен неполный исходный код обновления.'
+  if ! cmp -s "$source/project/installer/manage.sh" /usr/local/lib/packplus/manage.sh; then
+    printf '  %s•%s Обновление updater %sперезапуск%s\n' "$label" "$reset" "$ok" "$reset"
+    install -m 700 "$source/project/installer/manage.sh" /usr/local/lib/packplus/manage.sh
+    trap - RETURN
+    rm -rf -- "$source"
+    exec /usr/local/lib/packplus/manage.sh update
+  fi
   if [[ ${INSTALL_PANEL:-false} == true ]]; then
     update_step 'Проверка и обновление 3x-ui' update_panel
   fi
@@ -419,11 +498,9 @@ update_all() {
       printf ' %sсохранён текущий путь%s\n' "$ok" "$reset"
     fi
     update_step 'Сборка и переключение FileUpShare' update_fileup
-    if [[ "$fileup_path_migration" == true ]]; then
-      printf '  %s•%s Применение секретного маршрута FileUpShare' "$label" "$reset"
-      activate_fileup_path_migration
-      printf ' %sготово%s\n' "$ok" "$reset"
-    fi
+    printf '  %s•%s Применение маршрута FileUpShare' "$label" "$reset"
+    activate_fileup_path_migration
+    printf ' %sготово%s\n' "$ok" "$reset"
   fi
   printf '  %s•%s Проверка и перезагрузка Nginx' "$label" "$reset"
   if ! nginx -t >>"$log_file" 2>&1; then
@@ -434,6 +511,7 @@ update_all() {
   printf ' %sготово%s\n' "$ok" "$reset"
   printf '  %s•%s Сохранение конфигурации и updater' "$label" "$reset"
   write_access_state
+  write_packplus_viewer
   install -d -m 700 /usr/local/lib/packplus
   install -m 700 "$source/project/installer/manage.sh" /usr/local/lib/packplus/manage.sh
   printf ' %sготово%s\n' "$ok" "$reset"
