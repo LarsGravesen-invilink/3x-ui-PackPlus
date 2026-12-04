@@ -20,6 +20,28 @@ ui_init() {
 line() { printf '%s' "$muted"; printf '─%.0s' {1..64}; printf '%s\n' "$reset"; }
 header() { [[ "$interactive" == true ]] && printf '\033[2J\033[H'; printf '%s' "$title"; printf '═%.0s' {1..64}; printf '%s\n%s3x-ui PackPlus%s\n' "$reset" "$title" "$reset"; printf '%s' "$title"; printf '═%.0s' {1..64}; printf '%s\n' "$reset"; }
 fail() { printf '%sОШИБКА%s %s\n' "$error" "$reset" "$*" >&2; exit 1; }
+update_step() {
+  local label_text=$1 pid last_log_line ticks=0
+  shift
+  printf '  %s•%s %s' "$label" "$reset" "$label_text"
+  "$@" >>"$log_file" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" >/dev/null 2>&1; do
+    sleep 1
+    ticks=$((ticks + 1))
+    if ((ticks % 5 == 0)) && kill -0 "$pid" >/dev/null 2>&1; then
+      printf '.'
+    fi
+  done
+  if wait "$pid"; then
+    printf ' %sготово%s\n' "$ok" "$reset"
+    return
+  fi
+  printf ' %sошибка%s\n' "$error" "$reset"
+  last_log_line=$(tail -n 1 "$log_file" 2>/dev/null || true)
+  [[ -n "$last_log_line" ]] && fail "$label_text: $last_log_line. Журнал: $log_file"
+  fail "$label_text. Журнал: $log_file"
+}
 need_root() { [[ ${EUID:-$(id -u)} -eq 0 ]] || fail 'Запустите команду через sudo.'; }
 load_state() {
   [[ -r "$access_file" ]] || fail 'Установка 3x-ui PackPlus не найдена.'
@@ -374,23 +396,49 @@ update_all() {
   load_state; [[ -r "$project_file" ]] || fail 'Не найден источник проекта для обновления. Переустановите PackPlus из публичного репозитория.'; source "$project_file"
   [[ ${PROJECT_REPO:-} =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && ${PROJECT_REF:-} =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || fail 'Некорректные данные источника обновления.'
   touch "$log_file"; chmod 600 "$log_file"; printf '\n[%s] update started\n' "$(date -Is)" >>"$log_file"
+  header
+  printf '%sОбновление PackPlus%s\n' "$title" "$reset"
+  line
+  printf 'Подробный журнал: %s\n\n' "$log_file"
   local source; source=$(mktemp -d /tmp/packplus-update.XXXXXX); trap 'rm -rf -- "$source"' RETURN
-  git clone --depth 1 --branch "$PROJECT_REF" "https://github.com/$PROJECT_REPO.git" "$source/project" >>"$log_file" 2>&1
+  update_step 'Загрузка выбранной версии из GitHub' git clone --depth 1 --branch "$PROJECT_REF" "https://github.com/$PROJECT_REPO.git" "$source/project"
   [[ -d "$source/project/submanager" && -f "$source/project/installer/manage.sh" ]] || fail 'Загружен неполный исходный код обновления.'
-  update_panel
-  update_manager "$source/project"
-  prepare_fileup_path_migration
-  update_fileup
-  activate_fileup_path_migration
+  if [[ ${INSTALL_PANEL:-false} == true ]]; then
+    update_step 'Проверка и обновление 3x-ui' update_panel
+  fi
+  if [[ ${INSTALL_MANAGER:-false} == true ]]; then
+    update_step 'Сборка и переключение SubManager' update_manager "$source/project"
+  fi
+  if [[ ${INSTALL_FILEUP:-false} == true ]]; then
+    printf '  %s•%s Проверка маршрута FileUpShare' "$label" "$reset"
+    prepare_fileup_path_migration
+    if [[ "$fileup_path_migration" == true ]]; then
+      fileup_app_backup=/opt/.fileupshare.rollback
+      printf ' %sсоздан новый секретный путь%s\n' "$ok" "$reset"
+    else
+      printf ' %sсохранён текущий путь%s\n' "$ok" "$reset"
+    fi
+    update_step 'Сборка и переключение FileUpShare' update_fileup
+    if [[ "$fileup_path_migration" == true ]]; then
+      printf '  %s•%s Применение секретного маршрута FileUpShare' "$label" "$reset"
+      activate_fileup_path_migration
+      printf ' %sготово%s\n' "$ok" "$reset"
+    fi
+  fi
+  printf '  %s•%s Проверка и перезагрузка Nginx' "$label" "$reset"
   if ! nginx -t >>"$log_file" 2>&1; then
     rollback_fileup_application
     fail 'Проверка Nginx после обновления завершилась ошибкой.'
   fi
   systemctl reload nginx
+  printf ' %sготово%s\n' "$ok" "$reset"
+  printf '  %s•%s Сохранение конфигурации и updater' "$label" "$reset"
   write_access_state
   install -d -m 700 /usr/local/lib/packplus
   install -m 700 "$source/project/installer/manage.sh" /usr/local/lib/packplus/manage.sh
+  printf ' %sготово%s\n' "$ok" "$reset"
   printf '[%s] update completed\n' "$(date -Is)" >>"$log_file"
+  printf '\n%sОбновление завершено.%s Данные доступа: sudo packplus\n' "$ok" "$reset"
   trap - RETURN; rm -rf -- "$source"
 }
 main() {
