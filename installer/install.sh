@@ -1082,12 +1082,12 @@ EOF
 install_management_tools() {
   install -d -m 700 /usr/local/lib/packplus
   install -m 700 "$source_dir/installer/manage.sh" /usr/local/lib/packplus/manage.sh
-  cat >"$config_dir/project.env" <<EOF
-PROJECT_REPO=$project_repo
-PROJECT_REF=$project_ref
-PACKPLUS_PACKAGES=${managed_packages[*]}
-PACKPLUS_NODE_SOURCE=$node_source_installed
-EOF
+  {
+    printf 'PROJECT_REPO=%q\n' "$project_repo"
+    printf 'PROJECT_REF=%q\n' "$project_ref"
+    printf 'PACKPLUS_PACKAGES=%q\n' "${managed_packages[*]}"
+    printf 'PACKPLUS_NODE_SOURCE=%q\n' "$node_source_installed"
+  } >"$config_dir/project.env"
   chmod 600 "$config_dir/project.env"
   cat >/usr/local/sbin/packplus-update <<'EOF'
 #!/usr/bin/env bash
