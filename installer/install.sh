@@ -183,36 +183,25 @@ installation_message() {
   esac
 }
 
-installation_status_bar() {
-  local position=$1 index bar=""
-  for index in $(seq 0 27); do
-    [[ "$index" -eq "$position" ]] && bar+="${c_ok}█${c_reset}" || bar+="${c_muted}░${c_reset}"
-  done
-  printf '\r\033[K%s[%s]%s' "$c_label" "$bar" "$c_reset"
-}
-
 run_stage() {
-  local number=$1 label=$2 pid position=0 message
+  local number=$1 label=$2 pid message
   message=$(installation_message "$label")
   render_step ''
   printf 'Выполняется загрузка, установка и настройка компонентов.\n\n'
-  installation_status_bar "$position"
-  printf '\n%s%s%s\n\n' "$c_label" "$message" "$c_reset"
+  printf '%s%s%s\n' "$c_label" "$message" "$c_reset"
   printf '%sПожалуйста, дождитесь окончания. Не закрывайте терминал\n' "$c_warn"
   printf 'и не прерывайте установку.%s\n' "$c_reset"
+  printf '%sВыполняется%s' "$c_muted" "$c_reset"
   shift 2
   "$@" >>"$log_file" 2>&1 &
   pid=$!
   while kill -0 "$pid" >/dev/null 2>&1; do
-    printf '\033[5A'
-    installation_status_bar "$position"
-    printf '\033[5B'
-    position=$(((position + 1) % 28))
-    sleep 0.2
+    sleep 5
+    kill -0 "$pid" >/dev/null 2>&1 && printf '.'
   done
+  printf '\n'
   wait "$pid" || {
     local last_log_line
-    printf '\r\033[K\n'
     last_log_line=$(tail -n 1 "$log_file" 2>/dev/null || true)
     last_log_line=${last_log_line%.}
     if [[ -n "$last_log_line" ]]; then
@@ -220,9 +209,6 @@ run_stage() {
     fi
     fail "Этап «$label» завершился с ошибкой. Журнал: $log_file"
   }
-  printf '\033[5A'
-  installation_status_bar 27
-  printf '\033[5B\n'
   ok "$label"
 }
 
