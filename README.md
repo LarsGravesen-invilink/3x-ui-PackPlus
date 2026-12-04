@@ -4,7 +4,7 @@
 
 - **3x-ui** — панель, сайт-заглушка и отдельный защищённый домен подписок;
 - **SubManager** — управление подписками с секретным адресом панели;
-- **FileUpShare** — приватная панель и отдельный публичный домен для файлов.
+- **FileUpShare** — панель по случайному секретному пути и отдельный публичный домен для файлов.
 
 Nginx принимает HTTP/HTTPS на `80/443` и направляет запросы на нужный компонент по SNI. Все внутренние сервисы слушают только `127.0.0.1`.
 
@@ -13,15 +13,15 @@ Nginx принимает HTTP/HTTPS на `80/443` и направляет зап
 Запустите на чистом поддерживаемом VPS:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-PackPlus/main/install.sh | sudo bash -s -- --repo LarsGravesen-invilink/3x-ui-PackPlus --ref main
+curl -fsSL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-PackPlus/main/install.sh -o /tmp/packplus-install.sh && sudo bash /tmp/packplus-install.sh --repo LarsGravesen-invilink/3x-ui-PackPlus --ref main && rm -f /tmp/packplus-install.sh
 ```
 
-Установщик сам загрузит исходный код, установит `git` при необходимости и откроет интерактивное меню компонентов.
+Установщик сам загрузит исходный код, установит `git` при необходимости и откроет интерактивное меню компонентов. Не используйте `curl | sudo bash`: такой запуск передаёт stdin в скрипт и блокирует управление стрелками и Enter в меню.
 
 Для установки зафиксированной версии замените `main` на тег в обоих местах команды:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-PackPlus/v1.0.0/install.sh | sudo bash -s -- --repo LarsGravesen-invilink/3x-ui-PackPlus --ref v1.0.0
+curl -fsSL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-PackPlus/v1.0.0/install.sh -o /tmp/packplus-install.sh && sudo bash /tmp/packplus-install.sh --repo LarsGravesen-invilink/3x-ui-PackPlus --ref v1.0.0 && rm -f /tmp/packplus-install.sh
 ```
 
 ## Требования

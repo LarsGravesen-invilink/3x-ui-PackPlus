@@ -8,6 +8,7 @@ links_domain=""
 manager_domain=""
 fileup_panel_domain=""
 fileup_public_domain=""
+fileup_panel_path=""
 fileup_port=""
 admin_path=""
 app_port=""
@@ -40,6 +41,7 @@ while (($#)); do
     --manager-domain) manager_domain=${2:-}; shift 2 ;;
     --fileup-panel-domain) fileup_panel_domain=${2:-}; shift 2 ;;
     --fileup-public-domain) fileup_public_domain=${2:-}; shift 2 ;;
+    --fileup-panel-path) fileup_panel_path=${2:-}; shift 2 ;;
     --fileup-port) fileup_port=${2:-}; shift 2 ;;
     --admin-path) admin_path=${2:-}; shift 2 ;;
     --app-port) app_port=${2:-}; shift 2 ;;
@@ -58,8 +60,8 @@ if [[ -n "$manager_domain" || -n "$admin_path" || -n "$app_port" ]]; then
   [[ -n "$manager_domain" && "$admin_path" =~ ^[A-Za-z0-9_-]{8,64}$ && -n "$app_port" ]] || fail "При включённом SubManager требуются все параметры доступа."
   [[ "$manager_domain" != "$site_domain" && "$manager_domain" != "$panel_domain" && "$manager_domain" != "$links_domain" ]] || fail "Домен SubManager должен отличаться от доменов 3x-ui."
 fi
-if [[ -n "$fileup_panel_domain" || -n "$fileup_public_domain" || -n "$fileup_port" ]]; then
-  [[ -n "$fileup_panel_domain" && -n "$fileup_public_domain" && -n "$fileup_port" && "$fileup_panel_domain" != "$fileup_public_domain" ]] || fail "Для FileUpShare требуются разные домены панели и публичных страниц, а также внутренний порт."
+if [[ -n "$fileup_panel_domain" || -n "$fileup_public_domain" || -n "$fileup_panel_path" || -n "$fileup_port" ]]; then
+  [[ -n "$fileup_panel_domain" && -n "$fileup_public_domain" && "$fileup_panel_path" =~ ^[A-Za-z0-9_-]{8,64}$ && -n "$fileup_port" && "$fileup_panel_domain" != "$fileup_public_domain" ]] || fail "Для FileUpShare требуются разные домены, секретный путь панели и внутренний порт."
 fi
 [[ -n "$site_domain" || -n "$manager_domain" || -n "$fileup_panel_domain" ]] || fail "Выберите хотя бы один компонент."
 [[ "$landing_page_mode" == default || "$landing_page_mode" == custom ]] || fail "Некорректный режим страницы-заглушки."
@@ -288,7 +290,22 @@ server {
     ssl_certificate /etc/letsencrypt/live/$fileup_panel_domain/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$fileup_panel_domain/privkey.pem;
     client_max_body_size 0;
-    location / { proxy_pass http://127.0.0.1:$fileup_port; proxy_http_version 1.1; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr; proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto https; proxy_read_timeout 86400s; proxy_send_timeout 86400s; proxy_request_buffering off; }
+    absolute_redirect off;
+    location = /$fileup_panel_path { return 308 /$fileup_panel_path/; }
+    location ^~ /$fileup_panel_path/ {
+        proxy_pass http://127.0.0.1:$fileup_port/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$subscription_server_connection_upgrade;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_request_buffering off;
+    }
+    location / { return 404; }
 }
 EOF
   cat >"/etc/nginx/sites-available/$fileup_public_domain" <<EOF
@@ -445,7 +462,7 @@ write_routing_state() {
 }
 
 verify_routes() {
-  local site_code panel_code links_code manager_code manager_panel_code
+  local site_code panel_code links_code manager_code manager_panel_code fileup_panel_code fileup_root_code fileup_api_code fileup_public_root_code
   if has_panel; then
     site_code=$(curl -ksS --noproxy '*' --resolve "$site_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$site_domain/")
     panel_code=$(curl -ksS --noproxy '*' --resolve "$panel_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$panel_domain/$panel_path/")
@@ -457,6 +474,13 @@ verify_routes() {
     ss -ltnH | awk -v endpoint="127.0.0.1:$links_port" '$4 == endpoint { found=1 } END { exit !found }' || fail "Сервер подписок 3x-ui не привязан к 127.0.0.1:$links_port."
     links_code=$(curl -ksS --noproxy '*' --resolve "$links_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$links_domain/$links_path/__subscription_probe__")
     [[ "$links_code" == 404 ]] || fail "Проверка маршрута подписок 3x-ui завершилась ошибкой."
+  fi
+  if has_fileup; then
+    fileup_panel_code=$(curl -ksS --noproxy '*' --resolve "$fileup_panel_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$fileup_panel_domain/$fileup_panel_path/")
+    fileup_root_code=$(curl -ksS --noproxy '*' --resolve "$fileup_panel_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$fileup_panel_domain/")
+    fileup_api_code=$(curl -ksS --noproxy '*' --resolve "$fileup_panel_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$fileup_panel_domain/api/state")
+    fileup_public_root_code=$(curl -ksS --noproxy '*' --resolve "$fileup_public_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$fileup_public_domain/")
+    [[ "$fileup_panel_code" == 200 && "$fileup_root_code" == 404 && "$fileup_api_code" == 404 && "$fileup_public_root_code" == 404 ]] || fail "Проверка скрытого маршрута FileUpShare завершилась ошибкой."
   fi
   if has_manager; then
     manager_code=$(curl -ksS --noproxy '*' --resolve "$manager_domain:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$manager_domain/")

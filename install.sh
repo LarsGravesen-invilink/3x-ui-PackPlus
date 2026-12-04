@@ -37,6 +37,8 @@ done
 [[ "$ref" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || { printf 'Некорректная Git-ветка или тег.\n' >&2; exit 2; }
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+[[ -t 0 ]] || { printf 'Установщик требует интерактивный терминал. Скачайте install.sh в файл и запустите его через sudo bash, не передавая скрипт через pipe.\n' >&2; exit 2; }
+
 if [[ -f "$script_dir/installer/install.sh" ]]; then
   args=(--source "$script_dir" --ref "$ref")
   [[ -n "$repo" ]] && args+=(--repo "$repo")

@@ -143,6 +143,7 @@ PANEL_PASSWORD=${PANEL_PASSWORD:-}
 MANAGER_DOMAIN=${MANAGER_DOMAIN:-}
 FILEUP_PANEL_DOMAIN=${FILEUP_PANEL_DOMAIN:-}
 FILEUP_PUBLIC_DOMAIN=${FILEUP_PUBLIC_DOMAIN:-}
+FILEUP_PANEL_PATH=${FILEUP_PANEL_PATH:-}
 ADMIN_PATH=${ADMIN_PATH:-}
 ADMIN_USERNAME=${ADMIN_USERNAME:-}
 ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
@@ -176,7 +177,7 @@ remove_fileup() {
   remove_nginx_site "$FILEUP_PANEL_DOMAIN"; remove_nginx_site "$FILEUP_PUBLIC_DOMAIN"
   rm -f -- /etc/systemd/system/fileupshare.service
   rm -rf -- /opt/fileupshare /var/lib/fileupshare /etc/fileupshare
-  INSTALL_FILEUP=false; FILEUP_PANEL_DOMAIN=''; FILEUP_PUBLIC_DOMAIN=''; FILEUP_BACKEND_PORT=''; FILEUP_PORT=''
+  INSTALL_FILEUP=false; FILEUP_PANEL_DOMAIN=''; FILEUP_PUBLIC_DOMAIN=''; FILEUP_PANEL_PATH=''; FILEUP_BACKEND_PORT=''; FILEUP_PORT=''
 }
 remove_selected() {
   local item
@@ -272,12 +273,14 @@ update_manager() {
 }
 update_fileup() {
   [[ ${INSTALL_FILEUP:-false} == true ]] || return
-  local stage backup port
+  local stage backup port panel_path
   port=${FILEUP_PORT:-}; [[ -n "$port" ]] || fail 'Не удалось определить внутренний порт FileUpShare.'
+  panel_path=""
+  [[ -n ${FILEUP_PANEL_PATH:-} ]] && panel_path="/$FILEUP_PANEL_PATH"
   stage=$(mktemp -d /opt/.fileupshare.update.XXXXXX); backup=/opt/.fileupshare.rollback
   trap 'rm -rf -- "$stage"' RETURN
   git clone --depth 1 https://github.com/LarsGravesen-invilink/File-Up-Share.git "$stage/app" >>"$log_file" 2>&1
-  (cd "$stage/app"; npm install --no-audit --no-fund; printf 'VITE_PUBLIC_BASE_URL=https://%s\n' "$FILEUP_PUBLIC_DOMAIN" >.env.production; node -e 'const fs=require("fs"); const files=["src/components/pages/CreateSharePage.tsx","src/components/pages/CreateUploadPage.tsx","src/components/pages/MySharesPage.tsx","src/components/pages/MyUploadsPage.tsx"]; for (const file of files) { const source=fs.readFileSync(file,"utf8"); const next=source.replaceAll("window.location.origin +", "(import.meta.env.VITE_PUBLIC_BASE_URL || window.location.origin) +"); if (next===source) throw new Error(`Public URL marker was not found in ${file}`); fs.writeFileSync(file,next); } const file="server/index.cjs"; const source=fs.readFileSync(file,"utf8"); const next=source.replace("app.listen(PORT, '\''0.0.0.0'\'', function()", "app.listen(PORT, '\''127.0.0.1'\'', function()"); if (next===source) throw new Error("FileUpShare listener marker was not found"); fs.writeFileSync(file,next);'; npm run build) >>"$log_file" 2>&1
+  (cd "$stage/app"; npm install --no-audit --no-fund; printf 'VITE_PUBLIC_BASE_URL=https://%s\nVITE_PANEL_DOMAIN=%s\nVITE_PANEL_PATH=%s\n' "$FILEUP_PUBLIC_DOMAIN" "$FILEUP_PANEL_DOMAIN" "$panel_path" >.env.production; node -e 'const fs=require("fs"); const files=["src/components/pages/CreateSharePage.tsx","src/components/pages/CreateUploadPage.tsx","src/components/pages/MySharesPage.tsx","src/components/pages/MyUploadsPage.tsx"]; for (const file of files) { const source=fs.readFileSync(file,"utf8"); const next=source.replaceAll("window.location.origin +", "(import.meta.env.VITE_PUBLIC_BASE_URL || window.location.origin) +"); if (next===source) throw new Error(`Public URL marker was not found in ${file}`); fs.writeFileSync(file,next); } const apiFile="src/api.ts"; const apiSource=fs.readFileSync(apiFile,"utf8"); const apiNext=apiSource.replace("const API_BASE = '\''/api'\'';", "const isPanelHost = window.location.hostname === import.meta.env.VITE_PANEL_DOMAIN;\nconst API_BASE = isPanelHost ? import.meta.env.VITE_PANEL_PATH + '\''/api'\'' : '\''/api'\'';"); if (apiNext===apiSource) throw new Error("FileUpShare API base marker was not found"); fs.writeFileSync(apiFile,apiNext); const file="server/index.cjs"; const source=fs.readFileSync(file,"utf8"); const next=source.replace("app.listen(PORT, '\''0.0.0.0'\'', function()", "app.listen(PORT, '\''127.0.0.1'\'', function()"); if (next===source) throw new Error("FileUpShare listener marker was not found"); fs.writeFileSync(file,next);'; npm run build) >>"$log_file" 2>&1
   systemctl stop fileupshare.service; rm -rf -- "$backup"; mv /opt/fileupshare "$backup"; mv "$stage/app" /opt/fileupshare
   if ! systemctl start fileupshare.service || ! timeout 45 bash -c "until curl -fsS http://127.0.0.1:$port/api/state >/dev/null; do sleep 1; done"; then
     systemctl stop fileupshare.service || true; rm -rf -- /opt/fileupshare; mv "$backup" /opt/fileupshare; systemctl start fileupshare.service || true; fail 'Обновление FileUpShare отменено: восстановлена предыдущая версия.'

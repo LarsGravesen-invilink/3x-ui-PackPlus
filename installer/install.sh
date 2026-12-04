@@ -22,6 +22,7 @@ links_domain=""
 manager_domain=""
 fileup_panel_domain=""
 fileup_public_domain=""
+fileup_panel_path=""
 admin_path=""
 admin_username=""
 admin_password=""
@@ -1011,6 +1012,7 @@ write_access_summary() {
     printf 'MANAGER_DOMAIN=%q\n' "$manager_domain"
     printf 'FILEUP_PANEL_DOMAIN=%q\n' "$fileup_panel_domain"
     printf 'FILEUP_PUBLIC_DOMAIN=%q\n' "$fileup_public_domain"
+    printf 'FILEUP_PANEL_PATH=%q\n' "$fileup_panel_path"
     printf 'ADMIN_PATH=%q\n' "$admin_path"
     printf 'ADMIN_USERNAME=%q\n' "$admin_username"
     printf 'ADMIN_PASSWORD=%q\n' "$admin_password"
@@ -1068,7 +1070,7 @@ if [[ "$INSTALL_MANAGER" == true ]]; then
 fi
 if [[ "$INSTALL_FILEUP" == true ]]; then
   block 'FileUpShare: панель управления' \
-    "Панель FileUpShare: https://$FILEUP_PANEL_DOMAIN/" \
+    "Панель FileUpShare: https://$FILEUP_PANEL_DOMAIN/$FILEUP_PANEL_PATH/" \
     'Логин и пароль: задаются при первом входе'
 fi
 printf '\n%sВнимание! Скопируйте и сохраните эти данные перед выходом.%s\n' "$warn" "$reset"
@@ -1126,13 +1128,14 @@ main() {
   local fileup_port=""
   if [[ "$install_fileup" == true ]]; then
     fileup_port=$(free_port)
-    run_stage 'Сборка FileUpShare' 'Сборка FileUpShare на этом сервере' bash "$source_dir/installer/fileupshare.sh" --panel-domain "$fileup_panel_domain" --public-domain "$fileup_public_domain" --app-port "$fileup_port"
+    fileup_panel_path=$(random_value 32 24)
+    run_stage 'Сборка FileUpShare' 'Сборка FileUpShare на этом сервере' bash "$source_dir/installer/fileupshare.sh" --panel-domain "$fileup_panel_domain" --public-domain "$fileup_public_domain" --panel-path "$fileup_panel_path" --app-port "$fileup_port"
   fi
   local -a integration_args=(--landing-page-mode "$landing_page_mode")
   [[ "$landing_page_mode" == custom ]] && integration_args+=(--landing-page-file "$landing_page_file")
   [[ "$install_panel" == true ]] && integration_args+=(--site-domain "$site_domain" --panel-domain "$panel_domain" --links-domain "$links_domain" --panel-version "$panel_version")
   [[ "$install_manager" == true ]] && integration_args+=(--manager-domain "$manager_domain" --admin-path "$admin_path" --app-port "$app_port")
-  [[ "$install_fileup" == true ]] && integration_args+=(--fileup-panel-domain "$fileup_panel_domain" --fileup-public-domain "$fileup_public_domain" --fileup-port "$fileup_port")
+  [[ "$install_fileup" == true ]] && integration_args+=(--fileup-panel-domain "$fileup_panel_domain" --fileup-public-domain "$fileup_public_domain" --fileup-panel-path "$fileup_panel_path" --fileup-port "$fileup_port")
   run_stage 'Настройка веб-доступа' 'Настройка публичного доступа' bash "$source_dir/installer/panel.sh" "${integration_args[@]}"
   [[ "$install_manager" == true ]] && initialize_admin
   write_access_summary
@@ -1167,7 +1170,7 @@ main() {
   fi
   if [[ "$install_fileup" == true ]]; then
     access_block 'FileUpShare: панель управления' \
-      "Панель FileUpShare: https://$fileup_panel_domain/" \
+      "Панель FileUpShare: https://$fileup_panel_domain/$fileup_panel_path/" \
       'Логин и пароль: задаются при первом входе'
   fi
   printf '\n%sВнимание! Скопируйте и сохраните эти данные перед выходом.%s\n' "$c_warn" "$c_reset"
