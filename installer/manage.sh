@@ -309,6 +309,22 @@ confirm_remove() {
     key=$(read_key); case "$key" in up|down) selected=$((1-selected)) ;; exit) exit 0 ;; enter) [[ $selected -eq 1 ]] && return 0 || exit 0 ;; esac
   done
 }
+update_panel_subscription_route() {
+  [[ -s /etc/x-ui/x-ui.db && -n ${LINKS_DOMAIN:-} && -n ${LINKS_PATH:-} && -n ${LINKS_PORT:-} ]] || return 1
+  sqlite3 -bail /etc/x-ui/x-ui.db <<SQL
+BEGIN IMMEDIATE;
+DELETE FROM settings WHERE key IN ('subEnable','subListen','subPort','subPath','subDomain','subURI');
+INSERT INTO settings(key,value) VALUES
+('subEnable','true'),
+('subListen','127.0.0.1'),
+('subPort','$LINKS_PORT'),
+('subPath','/$LINKS_PATH/'),
+('subDomain','$LINKS_DOMAIN'),
+('subURI','https://$LINKS_DOMAIN/$LINKS_PATH/');
+COMMIT;
+SQL
+  [[ "$(sqlite3 /etc/x-ui/x-ui.db "SELECT COUNT(*) FROM settings WHERE key IN ('subEnable','subListen','subPort','subPath','subDomain','subURI');")" == 6 && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subEnable';")" == true && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subListen';")" == 127.0.0.1 && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subPort';")" == "$LINKS_PORT" && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subURI';")" == "https://$LINKS_DOMAIN/$LINKS_PATH/" ]]
+}
 update_panel() {
   [[ ${INSTALL_PANEL:-false} == true ]] || return
   [[ -x /usr/local/x-ui/x-ui && -s /etc/x-ui/x-ui.db ]] || { printf '3x-ui пропущен: служебные файлы не найдены.\n' >>"$log_file"; return; }
@@ -320,6 +336,11 @@ update_panel() {
     cp -a "$backup" /etc/x-ui/x-ui.db
     systemctl restart x-ui.service || true
     fail 'Не удалось безопасно обновить 3x-ui: восстановлена прежняя база конфигурации.'
+  fi
+  if ! update_panel_subscription_route; then
+    cp -a "$backup" /etc/x-ui/x-ui.db
+    systemctl restart x-ui.service || true
+    fail 'Не удалось восстановить маршрут подписок 3x-ui после обновления: восстановлена прежняя база конфигурации.'
   fi
   systemctl restart x-ui.service
 }
