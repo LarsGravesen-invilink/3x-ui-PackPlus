@@ -296,8 +296,9 @@ export default function SettingsPage() {
         if (event.type === "progress") {
           if (typeof event.progress === "number") setBackupProgress(event.progress);
           if (typeof event.message === "string") setBackupMessage(event.message);
-          if (typeof event.detail === "string") {
-            setBackupLiveFeed((current) => [event.detail, ...current.filter((entry) => entry !== event.detail)].slice(0, 6));
+          const detail = event.detail;
+          if (typeof detail === "string") {
+            setBackupLiveFeed((current) => [detail, ...current.filter((entry) => entry !== detail)].slice(0, 6));
           }
           return;
         }
