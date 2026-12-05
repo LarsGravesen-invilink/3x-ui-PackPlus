@@ -112,6 +112,7 @@ export async function POST(req: Request) {
                 const subLogs = Array.isArray(sub.logs) ? sub.logs : [];
                 const subReports = Array.isArray(sub.reports) ? sub.reports : [];
                 const name = typeof sub.name === "string" && sub.name ? sub.name : `Подписка ${subscriptionIndex + 1}`;
+                const restoredAccessResetMode = sub.accessResetMode ?? sub.access_reset_mode;
 
                 const insertData = {
                   id: sub.id as string,
@@ -128,8 +129,8 @@ export async function POST(req: Request) {
                   clientUpdateHours: (sub.clientUpdateHours ?? sub.client_update_hours ?? 24) as number,
                   uniqueHits: (sub.uniqueHits ?? sub.unique_hits ?? 0) as number,
                   totalHits: (sub.totalHits ?? sub.total_hits ?? 0) as number,
-                  accessResetMode: isAccessResetMode(sub.accessResetMode ?? sub.access_reset_mode)
-                    ? (sub.accessResetMode ?? sub.access_reset_mode)
+                  accessResetMode: isAccessResetMode(restoredAccessResetMode)
+                    ? restoredAccessResetMode
                     : "never",
                   accessResetAt: sub.accessResetAt || sub.access_reset_at
                     ? new Date((sub.accessResetAt ?? sub.access_reset_at) as string)
