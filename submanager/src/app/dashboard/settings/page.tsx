@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import { useRouter } from "next/navigation";
+import { adminFetch } from "@/lib/clientFetch";
 
 const PRESET_COLORS = [
   { name: "Оранжевый", value: "#c2610a" },
@@ -67,7 +68,7 @@ export default function SettingsPage() {
 
   // Load settings
   useEffect(() => {
-    fetch("/api/settings")
+    adminFetch("/api/settings")
       .then((r) => {
         if (r.status === 401) { router.push("/"); return null; }
         return r.json();
@@ -186,7 +187,7 @@ export default function SettingsPage() {
       setBackupProgress(50);
       setBackupMessage("Загрузка подписок и ключей...");
 
-      const res = await fetch("/api/backup/export");
+      const res = await adminFetch("/api/backup/export");
       if (!res.ok) throw new Error("Ошибка экспорта");
 
       setBackupProgress(80);
@@ -258,7 +259,7 @@ export default function SettingsPage() {
       setBackupProgress(0);
       setBackupMessage(`Передача на сервер: ${settingsCount} настроек и ${subsCount} подписок...`);
 
-      const res = await fetch("/api/backup/import", {
+      const res = await adminFetch("/api/backup/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: text,
@@ -348,7 +349,7 @@ export default function SettingsPage() {
     setSaving(true);
     setSaveError("");
     try {
-      const res = await fetch("/api/settings", {
+      const res = await adminFetch("/api/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

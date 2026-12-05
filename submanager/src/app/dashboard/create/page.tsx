@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { applyKeyNameShortcuts, deleteKeyNameFlag, restoreKeyNameCaret } from "@/lib/keyNameShortcuts";
+import { adminFetch } from "@/lib/clientFetch";
 
 interface ManualKey {
   id: string;
@@ -72,7 +73,7 @@ export default function CreateSubscriptionPage() {
   const router = useRouter();
 
   useEffect(() => {
-    fetch("/api/auth/check")
+    adminFetch("/api/auth/check")
       .then((r) => r.json())
       .then((d) => {
         if (!d.authenticated) router.push("/");
@@ -152,7 +153,7 @@ export default function CreateSubscriptionPage() {
     ]);
 
     try {
-      const res = await fetch("/api/fetch-source", {
+      const res = await adminFetch("/api/fetch-source", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
@@ -310,7 +311,7 @@ export default function CreateSubscriptionPage() {
     }));
 
     try {
-      const res = await fetch("/api/subscriptions", {
+      const res = await adminFetch("/api/subscriptions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

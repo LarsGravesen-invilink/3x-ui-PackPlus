@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, type TouchEvent } from "react";
 import { useRouter } from "next/navigation";
-import { fetchWithTimeout } from "@/lib/clientFetch";
+import { adminFetch, fetchWithTimeout } from "@/lib/clientFetch";
 
 interface Subscription {
   id: string;
@@ -80,7 +80,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
     setTelegramOpen(true);
     if (telegramLoaded) return;
     try {
-      const response = await fetch("/api/telegram/settings", { cache: "no-store" });
+      const response = await adminFetch("/api/telegram/settings", { cache: "no-store" });
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (!telegramTokenEditedRef.current) setTelegramToken(data.token || "");
@@ -107,7 +107,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
       setTelegramChecks((current) => current.map((state, i) => i === index ? "checking" : state));
       let reachable = false;
       try {
-        const response = await fetch("/api/telegram/settings?ping=1", { cache: "no-store", signal: controller.signal });
+        const response = await adminFetch("/api/telegram/settings?ping=1", { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error("Ping failed");
         const result = await response.json();
         reachable = result.reachable === true;
@@ -154,7 +154,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
     setTelegramSaving(true);
     setTelegramFeedback("");
     try {
-      const response = await fetch("/api/telegram/settings", {
+      const response = await adminFetch("/api/telegram/settings", {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: telegramToken, chat: telegramChat, origin: window.location.origin }),
       });
@@ -297,7 +297,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
       // Keys and all their settings (custom names, order, enabled) are
       // left completely untouched; regular scheduled auto-update keeps
       // running on its own via cron.
-      await fetch(`/api/subscriptions/${sub.id}`, {
+      await adminFetch(`/api/subscriptions/${sub.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isActive: true, pauseReason: "", backupKeys: [] }),
@@ -317,7 +317,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
   const confirmPause = async () => {
     if (!pauseModal) return;
     const keys = pauseWithBackup ? pauseBackupKeys.split(",").map(k => k.trim()).filter(Boolean) : [];
-    await fetch(`/api/subscriptions/${pauseModal.id}`, {
+    await adminFetch(`/api/subscriptions/${pauseModal.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ isActive: false, pauseReason: pauseReason || "Подписка приостановлена", backupKeys: keys }),
@@ -343,7 +343,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
 
   const deleteSub = async (id: string, name: string) => {
     if (!confirm(`Удалить подписку "${name}"?`)) return;
-    await fetch(`/api/subscriptions/${id}`, { method: "DELETE" });
+    await adminFetch(`/api/subscriptions/${id}`, { method: "DELETE" });
     loadSubs();
   };
 
@@ -355,7 +355,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
       case "days": newExpiry.setDate(newExpiry.getDate() + extendDays); break;
       case "hours": newExpiry.setHours(newExpiry.getHours() + extendHours); newExpiry.setMinutes(newExpiry.getMinutes() + extendMinutes); break;
     }
-    const response = await fetch(`/api/subscriptions/${extendModal.id}`, {
+    const response = await adminFetch(`/api/subscriptions/${extendModal.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ expiresAt: newExpiry.toISOString(), isActive: true }),
@@ -372,13 +372,13 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
     const unread = sub.unreadReportCount > 0;
     setNewOnly(unread);
     try {
-      const response = await fetch(`/api/subscriptions/${sub.id}/reports`, { cache: "no-store" });
+      const response = await adminFetch(`/api/subscriptions/${sub.id}/reports`, { cache: "no-store" });
       if (!response.ok) throw new Error();
       const data = await response.json();
       const list: Report[] = Array.isArray(data.reports) ? data.reports : [];
       setReports(list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
       if (unread) {
-        const marked = await fetch(`/api/subscriptions/${sub.id}/reports`, {
+        const marked = await adminFetch(`/api/subscriptions/${sub.id}/reports`, {
           method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ markRead: true }),
         });
         if (!marked.ok) throw new Error();
@@ -392,7 +392,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
   const confirmDeleteReport = async () => {
     if (!reportSub || !deleteReport) return;
     try {
-      const response = await fetch(`/api/subscriptions/${reportSub.id}/reports/${deleteReport.id}`, { method: "DELETE" });
+      const response = await adminFetch(`/api/subscriptions/${reportSub.id}/reports/${deleteReport.id}`, { method: "DELETE" });
       if (!response.ok) throw new Error();
       setReports(current => current.filter(report => report.id !== deleteReport.id));
       setDeleteReport(null);
@@ -400,7 +400,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
   };
 
   const logout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
+    await adminFetch("/api/auth/logout", { method: "POST" });
     router.push("/");
   };
 
@@ -671,7 +671,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
             <p className="text-graphite-400 text-sm text-center mb-5">Сервис будет недоступен несколько секунд. Продолжить?</p>
             <div className="flex gap-3">
               <button onClick={() => setShowRestart(false)} className="flex-1 py-3 rounded-xl bg-graphite-800 border border-graphite-700 text-graphite-300 hover:text-graphite-100 transition-all font-medium">Отмена</button>
-              <button onClick={async () => { setRestarting(true); await fetch("/api/system/restart", { method: "POST" }); setTimeout(() => window.location.reload(), 5000); }} disabled={restarting} className="flex-1 py-3 rounded-xl bg-red-500 hover:bg-red-600 text-white font-medium transition-all disabled:opacity-50">
+              <button onClick={async () => { setRestarting(true); await adminFetch("/api/system/restart", { method: "POST" }); setTimeout(() => window.location.reload(), 5000); }} disabled={restarting} className="flex-1 py-3 rounded-xl bg-red-500 hover:bg-red-600 text-white font-medium transition-all disabled:opacity-50">
                 {restarting ? "Перезапуск..." : "Перезапустить"}
               </button>
             </div>

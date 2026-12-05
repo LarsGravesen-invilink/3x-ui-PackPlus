@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, use, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { applyKeyNameShortcuts, deleteKeyNameFlag, restoreKeyNameCaret } from "@/lib/keyNameShortcuts";
-import { fetchWithTimeout } from "@/lib/clientFetch";
+import { adminFetch, fetchWithTimeout } from "@/lib/clientFetch";
 
 interface SubKey {
   id: string;
@@ -181,7 +181,7 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
   const router = useRouter();
 
   const loadSub = useCallback(async () => {
-    const res = await fetch(`/api/subscriptions/${id}`);
+    const res = await adminFetch(`/api/subscriptions/${id}`);
     if (res.status === 401) { router.push("/"); return; }
     if (!res.ok) { router.push("/dashboard"); return; }
     const data: SubData = await res.json();
@@ -339,7 +339,7 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
     ]);
     setNewSourceUrl("");
     try {
-      const res = await fetch("/api/fetch-source", {
+      const res = await adminFetch("/api/fetch-source", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
@@ -434,7 +434,7 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
     if (!sub || (confirm && !window.confirm("Удалить этот источник и его ключи? Несохранённые изменения в остальных полях останутся."))) return;
     setError(""); setFeedback(""); setDeletingSourceId(sourceId);
     try {
-      const res = await fetch(`/api/subscriptions/${id}`, {
+      const res = await adminFetch(`/api/subscriptions/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ removeSourceIds: [sourceId] }),
@@ -583,7 +583,7 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
         return;
       }
 
-      const res = await fetch(`/api/subscriptions/${id}`, {
+      const res = await adminFetch(`/api/subscriptions/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -610,7 +610,7 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
     setError("");
     setFeedback("");
     try {
-      const res = await fetch(`/api/subscriptions/${id}/reset-access`, { method: "POST" });
+      const res = await adminFetch(`/api/subscriptions/${id}/reset-access`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.success !== true || data.uniqueHits !== 0 || data.totalHits !== 0 || !Array.isArray(data.logs)) {
         throw new Error(data.error || "Сервер не подтвердил сброс статистики");
