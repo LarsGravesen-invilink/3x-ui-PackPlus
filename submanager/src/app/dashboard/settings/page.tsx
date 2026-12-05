@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import { useRouter } from "next/navigation";
-import { adminFetch } from "@/lib/clientFetch";
+import { adminApiUrl, adminFetch } from "@/lib/clientFetch";
 
 const PRESET_COLORS = [
   { name: "Оранжевый", value: "#c2610a" },
@@ -259,82 +259,117 @@ export default function SettingsPage() {
       setBackupProgress(0);
       setBackupMessage(`Передача на сервер: ${settingsCount} настроек и ${subsCount} подписок...`);
 
-      const res = await adminFetch("/api/backup/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: text,
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        let responseOffset = 0;
+        let buffer = "";
+        let completed = false;
+        let settled = false;
+
+        const fail = (error: Error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        };
+
+        const handleEvent = (event: Record<string, unknown>) => {
+          if (event.type === "progress") {
+            if (typeof event.progress === "number") {
+              setBackupProgress(Math.min(99, 20 + Math.round(event.progress * 0.8)));
+            }
+            if (typeof event.message === "string") setBackupMessage(event.message);
+            const detail = event.detail;
+            if (typeof detail === "string") {
+              setBackupLiveFeed((current) => [detail, ...current.filter((entry) => entry !== detail)].slice(0, 6));
+            }
+            return;
+          }
+          if (event.type === "complete") {
+            setBackupProgress(100);
+            setBackupMessage(typeof event.message === "string" ? event.message : "Все данные восстановлены!");
+            setBackupDetails(Array.isArray(event.steps) ? event.steps.filter((step): step is string => typeof step === "string") : []);
+            setBackupModal("imported");
+            completed = true;
+            return;
+          }
+          if (event.type === "error") {
+            throw new Error(typeof event.message === "string" ? event.message : "Ошибка восстановления");
+          }
+        };
+
+        const consumeEvents = () => {
+          const chunk = xhr.responseText.slice(responseOffset);
+          responseOffset = xhr.responseText.length;
+          buffer += chunk;
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let event: unknown;
+            try {
+              event = JSON.parse(line);
+            } catch {
+              throw new Error("Сервер передал некорректный статус восстановления");
+            }
+            if (typeof event === "object" && event !== null) handleEvent(event as Record<string, unknown>);
+          }
+        };
+
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && event.total > 0) {
+            setBackupProgress(Math.min(20, Math.round((event.loaded / event.total) * 20)));
+          }
+        };
+        xhr.onprogress = () => {
+          if (xhr.status >= 400) return;
+          try {
+            consumeEvents();
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error("Ошибка восстановления"));
+            xhr.abort();
+          }
+        };
+        xhr.onerror = () => fail(new Error("Ошибка восстановления"));
+        xhr.onabort = () => fail(new Error("Ошибка восстановления"));
+        xhr.onload = () => {
+          if (xhr.status < 200 || xhr.status >= 300) {
+            let message = `Ошибка восстановления (HTTP ${xhr.status})`;
+            try {
+              const errorData: unknown = JSON.parse(xhr.responseText);
+              if (
+                typeof errorData === "object" &&
+                errorData !== null &&
+                "error" in errorData &&
+                typeof errorData.error === "string"
+              ) {
+                message = errorData.error;
+              }
+            } catch {
+              if (xhr.status === 413) {
+                message = "Сервер отклонил файл из-за превышения допустимого размера (HTTP 413)";
+              }
+            }
+            fail(new Error(message));
+            return;
+          }
+
+          try {
+            consumeEvents();
+            if (!completed) throw new Error("Сервер завершил восстановление без результата");
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error("Ошибка восстановления"));
+          }
+        };
+
+        xhr.open("POST", adminApiUrl("/api/backup/import"));
+        xhr.setRequestHeader("Content-Type", "application/json");
+        xhr.send(text);
       });
 
-      if (!res.ok) {
-        const body = await res.text();
-        let message = `Ошибка восстановления (HTTP ${res.status})`;
-        try {
-          const errorData: unknown = JSON.parse(body);
-          if (
-            typeof errorData === "object" &&
-            errorData !== null &&
-            "error" in errorData &&
-            typeof errorData.error === "string"
-          ) {
-            message = errorData.error;
-          }
-        } catch {
-          if (res.status === 413) {
-            message = "Сервер отклонил файл из-за превышения допустимого размера (HTTP 413)";
-          }
-        }
-        throw new Error(message);
-      }
-
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("Сервер не передал поток восстановления");
-
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let completed = false;
-
-      const handleEvent = (event: Record<string, unknown>) => {
-        if (event.type === "progress") {
-          if (typeof event.progress === "number") setBackupProgress(event.progress);
-          if (typeof event.message === "string") setBackupMessage(event.message);
-          const detail = event.detail;
-          if (typeof detail === "string") {
-            setBackupLiveFeed((current) => [detail, ...current.filter((entry) => entry !== detail)].slice(0, 6));
-          }
-          return;
-        }
-        if (event.type === "complete") {
-          if (typeof event.progress === "number") setBackupProgress(event.progress);
-          setBackupMessage(typeof event.message === "string" ? event.message : "Все данные восстановлены!");
-          setBackupDetails(Array.isArray(event.steps) ? event.steps.filter((step): step is string => typeof step === "string") : []);
-          setBackupModal("imported");
-          completed = true;
-          return;
-        }
-        if (event.type === "error") {
-          throw new Error(typeof event.message === "string" ? event.message : "Ошибка восстановления");
-        }
-      };
-
-      while (true) {
-        const { value, done } = await reader.read();
-        buffer += decoder.decode(value, { stream: !done });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let event: unknown;
-          try {
-            event = JSON.parse(line);
-          } catch {
-            throw new Error("Сервер передал некорректный статус восстановления");
-          }
-          if (typeof event === "object" && event !== null) handleEvent(event as Record<string, unknown>);
-        }
-        if (done) break;
-      }
-
-      if (!completed) throw new Error("Сервер завершил восстановление без результата");
       if (backupFileRef.current) backupFileRef.current.value = "";
     } catch (e) {
       setBackupMessage(e instanceof Error ? e.message : "Ошибка");
