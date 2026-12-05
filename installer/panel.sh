@@ -137,7 +137,21 @@ configure_links_service() {
   systemctl stop x-ui
   sqlite3 -bail /etc/x-ui/x-ui.db <<SQL
 BEGIN IMMEDIATE;
-INSERT OR REPLACE INTO settings(key,value) VALUES
+DELETE FROM settings WHERE key IN (
+  'subEnable',
+  'subListen',
+  'subPort',
+  'subPath',
+  'subDomain',
+  'subCertFile',
+  'subKeyFile',
+  'subURI',
+  'subJsonPath',
+  'subJsonURI',
+  'subClashPath',
+  'subClashURI'
+);
+INSERT INTO settings(key,value) VALUES
 ('subEnable','true'),
 ('subListen','127.0.0.1'),
 ('subPort','$links_port'),
@@ -152,7 +166,7 @@ INSERT OR REPLACE INTO settings(key,value) VALUES
 ('subClashURI','https://$links_domain/$links_clash_path/');
 COMMIT;
 SQL
-  [[ "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subEnable';")" == true && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subListen';")" == 127.0.0.1 && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subPort';")" == "$links_port" && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subURI';")" == "https://$links_domain/$links_path/" ]] || fail 'Не удалось настроить сервер подписок 3x-ui.'
+  [[ "$(sqlite3 /etc/x-ui/x-ui.db "SELECT COUNT(*) FROM settings WHERE key IN ('subEnable','subListen','subPort','subPath','subDomain','subCertFile','subKeyFile','subURI','subJsonPath','subJsonURI','subClashPath','subClashURI');")" == 12 && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subEnable';")" == true && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subListen';")" == 127.0.0.1 && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subPort';")" == "$links_port" && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subURI';")" == "https://$links_domain/$links_path/" ]] || fail 'Не удалось настроить сервер подписок 3x-ui.'
   systemctl restart x-ui
 }
 
