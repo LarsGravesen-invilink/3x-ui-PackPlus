@@ -62,6 +62,7 @@ export default function SettingsPage() {
   const [backupProgress, setBackupProgress] = useState(0);
   const [backupMessage, setBackupMessage] = useState("");
   const [backupDetails, setBackupDetails] = useState<string[]>([]);
+  const [backupLiveFeed, setBackupLiveFeed] = useState<string[]>([]);
   const backupFileRef = useRef<HTMLInputElement>(null);
 
   // Load settings
@@ -230,6 +231,7 @@ export default function SettingsPage() {
     setBackupProgress(0);
     setBackupMessage("Чтение файла...");
     setBackupDetails([]);
+    setBackupLiveFeed([]);
 
     try {
       setBackupProgress(10);
@@ -253,16 +255,14 @@ export default function SettingsPage() {
       const subsCount = data.data?.subscriptions?.length || 0;
       const settingsCount = data.data?.settings?.length || 0;
 
-      setBackupProgress(30);
-      setBackupMessage(`Восстановление ${settingsCount} настроек и ${subsCount} подписок...`);
+      setBackupProgress(0);
+      setBackupMessage(`Передача на сервер: ${settingsCount} настроек и ${subsCount} подписок...`);
 
       const res = await fetch("/api/backup/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: text,
       });
-
-      setBackupProgress(80);
 
       if (!res.ok) {
         const body = await res.text();
@@ -285,13 +285,54 @@ export default function SettingsPage() {
         throw new Error(message);
       }
 
-      const result = await res.json();
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error("Сервер не передал поток восстановления");
 
-      setBackupProgress(100);
-      setBackupMessage("Все данные восстановлены!");
-      setBackupDetails(result.steps || []);
-      setBackupModal("imported");
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let completed = false;
 
+      const handleEvent = (event: Record<string, unknown>) => {
+        if (event.type === "progress") {
+          if (typeof event.progress === "number") setBackupProgress(event.progress);
+          if (typeof event.message === "string") setBackupMessage(event.message);
+          if (typeof event.detail === "string") {
+            setBackupLiveFeed((current) => [event.detail, ...current.filter((entry) => entry !== event.detail)].slice(0, 6));
+          }
+          return;
+        }
+        if (event.type === "complete") {
+          if (typeof event.progress === "number") setBackupProgress(event.progress);
+          setBackupMessage(typeof event.message === "string" ? event.message : "Все данные восстановлены!");
+          setBackupDetails(Array.isArray(event.steps) ? event.steps.filter((step): step is string => typeof step === "string") : []);
+          setBackupModal("imported");
+          completed = true;
+          return;
+        }
+        if (event.type === "error") {
+          throw new Error(typeof event.message === "string" ? event.message : "Ошибка восстановления");
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let event: unknown;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            throw new Error("Сервер передал некорректный статус восстановления");
+          }
+          if (typeof event === "object" && event !== null) handleEvent(event as Record<string, unknown>);
+        }
+        if (done) break;
+      }
+
+      if (!completed) throw new Error("Сервер завершил восстановление без результата");
       if (backupFileRef.current) backupFileRef.current.value = "";
     } catch (e) {
       setBackupMessage(e instanceof Error ? e.message : "Ошибка");
@@ -642,6 +683,18 @@ export default function SettingsPage() {
                   className="h-full bg-gradient-to-r from-accent-500 to-accent-600 rounded-full transition-all duration-500"
                   style={{ width: `${backupProgress}%` }}
                 />
+              </div>
+            )}
+
+            {/* Live import operations */}
+            {backupModal === "importing" && backupLiveFeed.length > 0 && (
+              <div className="mb-4 max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-graphite-700/70 bg-graphite-950/50 p-3" role="log" aria-live="polite">
+                {backupLiveFeed.map((detail, index) => (
+                  <div key={detail} className={`flex items-start gap-2 text-xs ${index === 0 ? "text-accent-300" : "text-graphite-400"}`}>
+                    <span className={`mt-1.5 h-1.5 w-1.5 flex-shrink-0 rounded-full ${index === 0 ? "animate-pulse bg-accent-400" : "bg-graphite-600"}`} />
+                    <span>{detail}</span>
+                  </div>
+                ))}
               </div>
             )}
 

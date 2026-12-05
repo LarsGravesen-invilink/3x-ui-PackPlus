@@ -369,33 +369,50 @@ configure_manager_backup_import() {
     mv "$tmp" "$target"
   fi
 
-  if grep -Fqx '    location = /api/backup/import {' "$target"; then
-    return
-  fi
+  local add_import=1 add_subscription_routes=1
+  grep -Fqx '    location = /api/backup/import {' "$target" && add_import=0
+  grep -Fqx '    location ^~ /api/subscriptions/ {' "$target" && add_subscription_routes=0
+  ((add_import || add_subscription_routes)) || return
 
   tmp=$(mktemp "${target}.new.XXXXXX")
-  if ! awk -v admin_path="$ADMIN_PATH" -v app_port="$APP_PORT" '
+  if ! awk -v admin_path="$ADMIN_PATH" -v app_port="$APP_PORT" -v add_import="$add_import" -v add_subscription_routes="$add_subscription_routes" '
     /^[[:space:]]*location \^~ \/api\/ \{/ && !inserted {
-      print "    location = /api/backup/import {"
-      print "        rewrite ^ /" admin_path "$uri break;"
-      print "        proxy_pass http://127.0.0.1:" app_port ";"
-      print "        proxy_http_version 1.1;"
-      print "        proxy_set_header Host $host;"
-      print "        proxy_set_header X-Real-IP $remote_addr;"
-      print "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
-      print "        proxy_set_header X-Forwarded-Proto https;"
-      print "        proxy_read_timeout 3600s;"
-      print "        proxy_send_timeout 3600s;"
-      print "        proxy_request_buffering off;"
-      print "        proxy_buffering off;"
-      print "    }"
+      if (add_import) {
+        print "    location = /api/backup/import {"
+        print "        rewrite ^ /" admin_path "$uri break;"
+        print "        proxy_pass http://127.0.0.1:" app_port ";"
+        print "        proxy_http_version 1.1;"
+        print "        proxy_set_header Host $host;"
+        print "        proxy_set_header X-Real-IP $remote_addr;"
+        print "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+        print "        proxy_set_header X-Forwarded-Proto https;"
+        print "        proxy_read_timeout 3600s;"
+        print "        proxy_send_timeout 3600s;"
+        print "        proxy_request_buffering off;"
+        print "        proxy_buffering off;"
+        print "    }"
+      }
+      if (add_subscription_routes) {
+        print "    location ^~ /api/subscriptions/ {"
+        print "        rewrite ^ /" admin_path "$uri break;"
+        print "        proxy_pass http://127.0.0.1:" app_port ";"
+        print "        proxy_http_version 1.1;"
+        print "        proxy_set_header Host $host;"
+        print "        proxy_set_header X-Real-IP $remote_addr;"
+        print "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+        print "        proxy_set_header X-Forwarded-Proto https;"
+        print "        proxy_read_timeout 900s;"
+        print "        proxy_send_timeout 900s;"
+        print "        proxy_buffering off;"
+        print "    }"
+      }
       inserted = 1
     }
     { print }
     END { exit !inserted }
   ' "$target" >"$tmp"; then
     rm -f -- "$tmp"
-    fail 'Не удалось добавить маршрут импорта бекапов SubManager в Nginx.'
+    fail 'Не удалось добавить маршруты восстановления и обновления источников SubManager в Nginx.'
   fi
   mv "$tmp" "$target"
 }

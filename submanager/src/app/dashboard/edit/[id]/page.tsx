@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, use, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { applyKeyNameShortcuts, deleteKeyNameFlag, restoreKeyNameCaret } from "@/lib/keyNameShortcuts";
+import { fetchWithTimeout } from "@/lib/clientFetch";
 
 interface SubKey {
   id: string;
@@ -161,11 +162,20 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
   const [feedback, setFeedback] = useState("");
   const [refreshResults, setRefreshResults] = useState<SourceRefreshResult[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState("");
   const [deletingSourceId, setDeletingSourceId] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<SubKey | null>(null);
   const [selectedSourceUrl, setSelectedSourceUrl] = useState<string | null>(null);
   const [pendingSourceKey, setPendingSourceKey] = useState<{ key: SubKey; sourceId: string } | null>(null);
   const [keyCopied, setKeyCopied] = useState(false);
+  useEffect(() => {
+    if (!feedback && !error) return;
+    const timer = window.setTimeout(() => {
+      setFeedback("");
+      setError("");
+    }, feedback ? 4000 : 7000);
+    return () => window.clearTimeout(timer);
+  }, [feedback, error]);
   const baselineRef = useRef<EditableBaseline | null>(null);
   const [copied, setCopied] = useState(false);
   const router = useRouter();
@@ -460,9 +470,14 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
 
   const refreshSources = async () => {
     if (!sub || !sub.sources.length) { setError("Нет сохранённых URL-источников для обновления"); return; }
-    setRefreshing(true); setError(""); setFeedback(""); setRefreshResults([]);
+    const timeoutMs = Math.max(60_000, sub.sources.length * 30_000 + 60_000);
+    setRefreshing(true); setRefreshMessage(`Проверка ${sub.sources.length} источников...`); setError(""); setFeedback(""); setRefreshResults([]);
     try {
-      const res = await fetch(`/api/subscriptions/${id}/refresh`, { method: "POST" });
+      const res = await fetchWithTimeout(
+        `/api/subscriptions/${id}/refresh`,
+        { method: "POST" },
+        timeoutMs
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.success !== true) throw new Error(data.error || "Не удалось обновить источники");
       const results: SourceRefreshResult[] = Array.isArray(data.results) ? data.results : [];
@@ -480,7 +495,10 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Ошибка обновления источников");
-    } finally { setRefreshing(false); }
+    } finally {
+      setRefreshing(false);
+      setRefreshMessage("");
+    }
   };
 
   const handleSave = async () => {
@@ -561,6 +579,7 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
 
       if (Object.keys(payload).length === 0) {
         setFeedback("Изменений для сохранения нет");
+        setSaving(false);
         return;
       }
 
@@ -616,6 +635,17 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
 
   return (
     <div className="h-svh max-h-svh bg-graphite-950 flex flex-col overflow-hidden overscroll-none">
+      {(feedback || error) && (
+        <div className="pointer-events-none fixed inset-x-0 top-[max(env(safe-area-inset-top),1rem)] z-[70] flex justify-center px-4">
+          <div role={error ? "alert" : "status"} aria-live="polite" className={`pointer-events-auto flex w-full max-w-xl items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-2xl animate-slide-up ${error ? "border-red-500/30 bg-red-950/95 text-red-200" : "border-emerald-500/30 bg-emerald-950/95 text-emerald-200"}`}>
+            <span className={`h-2 w-2 flex-shrink-0 rounded-full ${error ? "bg-red-400" : "bg-emerald-400"}`} />
+            <span className="flex-1">{error || feedback}</span>
+            <button type="button" onClick={() => { setError(""); setFeedback(""); }} className="rounded p-1 text-current/70 transition-colors hover:bg-white/10 hover:text-current" aria-label="Закрыть уведомление">
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="m6 6 12 12M18 6 6 18" /></svg>
+            </button>
+          </div>
+        </div>
+      )}
       <header className="shrink-0 z-40 bg-graphite-950/80 backdrop-blur-xl border-b border-graphite-800">
         <div className="max-w-[1600px] w-full mx-auto px-4 sm:px-8 lg:px-10 h-16 flex items-center justify-between">
           <button onClick={() => router.push("/dashboard")} className="flex items-center gap-2 text-graphite-400 hover:text-graphite-200 transition-colors">
@@ -739,8 +769,9 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
                <svg className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
                {refreshing ? "Обновление..." : "Обновить сейчас"}
              </button>
-           </div>
-          {sub.sources.length > 0 && (
+            </div>
+            {refreshing && <p className="mb-3 text-xs text-accent-300" role="status">{refreshMessage}</p>}
+           {sub.sources.length > 0 && (
             <div className="space-y-2 mb-4">
               {sub.sources.map((src) => (
                 <div key={src.id} className="flex items-center gap-2 bg-graphite-800/50 rounded-xl p-3">
@@ -966,8 +997,6 @@ export default function EditSubscriptionPage({ params }: { params: Promise<{ id:
           )}
         </section>
 
-        {feedback && <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm rounded-xl px-4 py-3">{feedback}</div>}
-        {error && <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-sm rounded-xl px-4 py-3">{error}</div>}
         {refreshResults.length > 0 && (
           <div className="space-y-2">
             {refreshResults.map((result) => (

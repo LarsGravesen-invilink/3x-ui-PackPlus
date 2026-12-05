@@ -12,187 +12,247 @@ import { getSession } from "@/lib/auth";
 import { eq } from "drizzle-orm";
 import { isAccessResetMode } from "@/lib/accessReset";
 
+export const dynamic = "force-dynamic";
+
+function countEntries(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
+}
+
+function sourceStatus(value: unknown): "ok" | "error" | "pending" {
+  return value === "ok" || value === "error" ? value : "pending";
+}
+
 export async function POST(req: Request) {
   const session = await getSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  let backup: Record<string, unknown>;
   try {
-    const backup = await req.json();
+    backup = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Файл повреждён или не является JSON" }, { status: 400 });
+  }
 
-    if (!backup.version || !backup.data) {
-      return NextResponse.json(
-        { error: "Неверный формат файла бекапа" },
-        { status: 400 }
-      );
-    }
+  if (!backup.version || !backup.data || typeof backup.data !== "object") {
+    return NextResponse.json({ error: "Неверный формат файла бекапа" }, { status: 400 });
+  }
 
-    const { data } = backup;
-    const steps: string[] = [];
+  const data = backup.data as Record<string, unknown>;
+  const backupSettings = Array.isArray(data.settings) ? data.settings : [];
+  const backupSubscriptions = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  const totalEntries = Math.max(
+    1,
+    backupSettings.length + backupSubscriptions.reduce((total, sub) => {
+      if (!sub || typeof sub !== "object") return total + 1;
+      const item = sub as Record<string, unknown>;
+      return total + 1 + countEntries(item.keys) + countEntries(item.sources) + countEntries(item.logs) + countEntries(item.reports);
+    }, 0)
+  );
 
-    await db.transaction(async (tx) => {
-      // 1. Restore settings
-    if (data.settings && Array.isArray(data.settings)) {
-      for (const s of data.settings) {
-        const existing = await tx
-          .select()
-          .from(settings)
-          .where(eq(settings.key, s.key))
-          .limit(1);
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (event: Record<string, unknown>) => {
+        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
 
-        if (existing.length > 0) {
-          await tx
-            .update(settings)
-            .set({ value: s.value })
-            .where(eq(settings.key, s.key));
-        } else {
-          await tx.insert(settings).values({ key: s.key, value: s.value });
-        }
-      }
-      steps.push(`Настройки: ${data.settings.length}`);
-    }
-
-    // 2. Restore subscriptions
-    if (data.subscriptions && Array.isArray(data.subscriptions)) {
-      // Delete all existing subscriptions (cascade deletes keys, sources, logs).
-      await tx.delete(subscriptions);
-
-      for (const sub of data.subscriptions) {
-        const {
-          keys: subKeys,
-          sources: subSources,
-          logs: subLogs,
-          reports: subReports,
-          ...subData
-        } = sub;
-
-        // Parse dates
-        const insertData = {
-          id: subData.id,
-          name: subData.name,
-          title: subData.title || "",
-          slug: subData.slug,
-          isActive: subData.isActive ?? subData.is_active ?? true,
-          createdAt: new Date(subData.createdAt || subData.created_at),
-          updatedAt: new Date(subData.updatedAt || subData.updated_at),
-          expiresAt: subData.expiresAt || subData.expires_at
-            ? new Date(subData.expiresAt || subData.expires_at)
-            : null,
-          autoUpdateMinutes: subData.autoUpdateMinutes ?? subData.auto_update_minutes ?? 60,
-          clientUpdateHours: subData.clientUpdateHours ?? subData.client_update_hours ?? 24,
-           uniqueHits: subData.uniqueHits ?? subData.unique_hits ?? 0,
-           totalHits: subData.totalHits ?? subData.total_hits ?? 0,
-           accessResetMode: isAccessResetMode(subData.accessResetMode ?? subData.access_reset_mode)
-             ? (subData.accessResetMode ?? subData.access_reset_mode)
-             : "never",
-           accessResetAt: subData.accessResetAt || subData.access_reset_at
-             ? new Date(subData.accessResetAt || subData.access_reset_at)
-             : null,
-           logoUrl: subData.logoUrl ?? subData.logo_url ?? "",
-           logoSize: subData.logoSize ?? subData.logo_size ?? "medium",
-           pageTitle: subData.pageTitle ?? subData.page_title ?? "",
-           whatsNew: subData.whatsNew ?? subData.whats_new ?? "",
-           pauseReason: subData.pauseReason ?? subData.pause_reason ?? "",
-           backupKeys: Array.isArray(subData.backupKeys ?? subData.backup_keys)
-             ? (subData.backupKeys ?? subData.backup_keys)
-             : [],
-           extraConfigsTitle: subData.extraConfigsTitle ?? subData.extra_configs_title ?? "",
-           extraConfigs: Array.isArray(subData.extraConfigs ?? subData.extra_configs)
-             ? (subData.extraConfigs ?? subData.extra_configs)
-             : [],
-           showExpiry: subData.showExpiry ?? subData.show_expiry ?? true,
-          showUpload: subData.showUpload ?? subData.show_upload ?? false,
-          showDownload: subData.showDownload ?? subData.show_download ?? false,
-          showTotal: subData.showTotal ?? subData.show_total ?? false,
-          totalTrafficGb: subData.totalTrafficGb ?? subData.total_traffic_gb ?? 0,
-          usedUploadGb: subData.usedUploadGb ?? subData.used_upload_gb ?? 0,
-          usedDownloadGb: subData.usedDownloadGb ?? subData.used_download_gb ?? 0,
+      void (async () => {
+        const steps: string[] = [];
+        let completed = 0;
+        const progress = (message: string, detail: string) => {
+          send({
+            type: "progress",
+            progress: Math.min(99, Math.round((completed / totalEntries) * 99)),
+            message,
+            detail,
+          });
+        };
+        const advance = (amount: number, message: string, detail: string) => {
+          completed += amount;
+          progress(message, detail);
         };
 
-        await tx.insert(subscriptions).values(insertData);
+        try {
+          progress("Подготовка восстановления...", "Проверка и подготовка данных");
 
-        // Restore keys
-        if (subKeys && Array.isArray(subKeys)) {
-          for (const k of subKeys) {
-            await tx.insert(subscriptionKeys).values({
-              id: k.id,
-              subscriptionId: insertData.id,
-              keyValue: k.keyValue ?? k.key_value,
-              customName: k.customName ?? k.custom_name ?? "",
-              originalName: k.originalName ?? k.original_name ?? "",
-              sourceType: k.sourceType ?? k.source_type ?? "manual",
-              sourceUrl: k.sourceUrl ?? k.source_url ?? "",
-              isEnabled: k.isEnabled ?? k.is_enabled ?? true,
-              sortOrder: k.sortOrder ?? k.sort_order ?? 0,
-              createdAt: new Date(k.createdAt || k.created_at || Date.now()),
-              keyFingerprint: k.keyFingerprint ?? k.key_fingerprint ?? "",
-            });
-          }
+          await db.transaction(async (tx) => {
+            if (Array.isArray(data.settings)) {
+              for (const entry of data.settings) {
+                const setting = entry as Record<string, unknown>;
+                const key = typeof setting.key === "string" ? setting.key : "";
+                const value = typeof setting.value === "string" ? setting.value : "";
+                if (!key) throw new Error("Бекап содержит настройку без ключа");
+
+                const existing = await tx
+                  .select()
+                  .from(settings)
+                  .where(eq(settings.key, key))
+                  .limit(1);
+
+                if (existing.length > 0) {
+                  await tx.update(settings).set({ value }).where(eq(settings.key, key));
+                } else {
+                  await tx.insert(settings).values({ key, value });
+                }
+                advance(1, "Восстановление настроек", `Настройка ${completed} из ${totalEntries}`);
+              }
+              steps.push(`Настройки: ${data.settings.length}`);
+            }
+
+            if (Array.isArray(data.subscriptions)) {
+              progress("Очистка текущих подписок...", "Удаление данных, которые будут заменены бекапом");
+              await tx.delete(subscriptions);
+
+              for (let subscriptionIndex = 0; subscriptionIndex < data.subscriptions.length; subscriptionIndex++) {
+                const sub = data.subscriptions[subscriptionIndex] as Record<string, unknown>;
+                const subKeys = Array.isArray(sub.keys) ? sub.keys : [];
+                const subSources = Array.isArray(sub.sources) ? sub.sources : [];
+                const subLogs = Array.isArray(sub.logs) ? sub.logs : [];
+                const subReports = Array.isArray(sub.reports) ? sub.reports : [];
+                const name = typeof sub.name === "string" && sub.name ? sub.name : `Подписка ${subscriptionIndex + 1}`;
+
+                const insertData = {
+                  id: sub.id as string,
+                  name,
+                  title: typeof sub.title === "string" ? sub.title : "",
+                  slug: sub.slug as string,
+                  isActive: (sub.isActive ?? sub.is_active ?? true) as boolean,
+                  createdAt: new Date((sub.createdAt ?? sub.created_at) as string),
+                  updatedAt: new Date((sub.updatedAt ?? sub.updated_at) as string),
+                  expiresAt: sub.expiresAt || sub.expires_at
+                    ? new Date((sub.expiresAt ?? sub.expires_at) as string)
+                    : null,
+                  autoUpdateMinutes: (sub.autoUpdateMinutes ?? sub.auto_update_minutes ?? 60) as number,
+                  clientUpdateHours: (sub.clientUpdateHours ?? sub.client_update_hours ?? 24) as number,
+                  uniqueHits: (sub.uniqueHits ?? sub.unique_hits ?? 0) as number,
+                  totalHits: (sub.totalHits ?? sub.total_hits ?? 0) as number,
+                  accessResetMode: isAccessResetMode(sub.accessResetMode ?? sub.access_reset_mode)
+                    ? (sub.accessResetMode ?? sub.access_reset_mode)
+                    : "never",
+                  accessResetAt: sub.accessResetAt || sub.access_reset_at
+                    ? new Date((sub.accessResetAt ?? sub.access_reset_at) as string)
+                    : null,
+                  logoUrl: (sub.logoUrl ?? sub.logo_url ?? "") as string,
+                  logoSize: (sub.logoSize ?? sub.logo_size ?? "medium") as string,
+                  pageTitle: (sub.pageTitle ?? sub.page_title ?? "") as string,
+                  whatsNew: (sub.whatsNew ?? sub.whats_new ?? "") as string,
+                  pauseReason: (sub.pauseReason ?? sub.pause_reason ?? "") as string,
+                  backupKeys: Array.isArray(sub.backupKeys ?? sub.backup_keys)
+                    ? (sub.backupKeys ?? sub.backup_keys) as string[]
+                    : [],
+                  extraConfigsTitle: (sub.extraConfigsTitle ?? sub.extra_configs_title ?? "") as string,
+                  extraConfigs: Array.isArray(sub.extraConfigs ?? sub.extra_configs)
+                    ? (sub.extraConfigs ?? sub.extra_configs) as { name: string; key: string }[]
+                    : [],
+                  showExpiry: (sub.showExpiry ?? sub.show_expiry ?? true) as boolean,
+                  showUpload: (sub.showUpload ?? sub.show_upload ?? false) as boolean,
+                  showDownload: (sub.showDownload ?? sub.show_download ?? false) as boolean,
+                  showTotal: (sub.showTotal ?? sub.show_total ?? false) as boolean,
+                  totalTrafficGb: (sub.totalTrafficGb ?? sub.total_traffic_gb ?? 0) as number,
+                  usedUploadGb: (sub.usedUploadGb ?? sub.used_upload_gb ?? 0) as number,
+                  usedDownloadGb: (sub.usedDownloadGb ?? sub.used_download_gb ?? 0) as number,
+                };
+
+                await tx.insert(subscriptions).values(insertData);
+                advance(1, "Восстановление подписок", `Подписка ${subscriptionIndex + 1} из ${data.subscriptions.length}: ${name}`);
+
+                const keyBatchSize = 250;
+                for (let offset = 0; offset < subKeys.length; offset += keyBatchSize) {
+                  const batch = subKeys.slice(offset, offset + keyBatchSize).map((entry) => {
+                    const key = entry as Record<string, unknown>;
+                    return {
+                      id: key.id as string,
+                      subscriptionId: insertData.id,
+                      keyValue: (key.keyValue ?? key.key_value) as string,
+                      customName: (key.customName ?? key.custom_name ?? "") as string,
+                      originalName: (key.originalName ?? key.original_name ?? "") as string,
+                      sourceType: (key.sourceType ?? key.source_type ?? "manual") as string,
+                      sourceUrl: (key.sourceUrl ?? key.source_url ?? "") as string,
+                      isEnabled: (key.isEnabled ?? key.is_enabled ?? true) as boolean,
+                      sortOrder: (key.sortOrder ?? key.sort_order ?? 0) as number,
+                      createdAt: new Date((key.createdAt ?? key.created_at ?? Date.now()) as string | number),
+                      keyFingerprint: (key.keyFingerprint ?? key.key_fingerprint ?? "") as string,
+                    };
+                  });
+                  await tx.insert(subscriptionKeys).values(batch);
+                  advance(batch.length, "Восстановление ключей", `Подписка «${name}»: ключи ${Math.min(offset + batch.length, subKeys.length)} из ${subKeys.length}`);
+                }
+
+                for (let sourceIndex = 0; sourceIndex < subSources.length; sourceIndex++) {
+                  const source = subSources[sourceIndex] as Record<string, unknown>;
+                  const status = sourceStatus(source.lastStatus ?? source.last_status);
+                  await tx.insert(remoteSources).values({
+                    id: source.id as string,
+                    subscriptionId: insertData.id,
+                    url: source.url as string,
+                    lastFetchedAt: source.lastFetchedAt || source.last_fetched_at
+                      ? new Date((source.lastFetchedAt ?? source.last_fetched_at) as string)
+                      : null,
+                    lastStatus: status,
+                    selectedKeys: Array.isArray(source.selectedKeys ?? source.selected_keys)
+                      ? (source.selectedKeys ?? source.selected_keys) as string[]
+                      : [],
+                    keyNames: ((source.keyNames ?? source.key_names) || {}) as Record<string, string>,
+                    createdAt: new Date((source.createdAt ?? source.created_at ?? Date.now()) as string | number),
+                  });
+                  const statusLabel = status === "error" ? "ошибка сохранена" : status === "ok" ? "готов" : "ожидает";
+                  advance(1, "Восстановление источников", `Подписка «${name}»: источник ${sourceIndex + 1} из ${subSources.length} — ${statusLabel}`);
+                }
+
+                const batchSize = 500;
+                for (let offset = 0; offset < subLogs.length; offset += batchSize) {
+                  const batch = subLogs.slice(offset, offset + batchSize).map((entry) => {
+                    const log = entry as Record<string, unknown>;
+                    return {
+                      id: log.id as string,
+                      subscriptionId: insertData.id,
+                      ip: log.ip as string,
+                      userAgent: (log.userAgent ?? log.user_agent ?? "") as string,
+                      deviceName: (log.deviceName ?? log.device_name ?? "") as string,
+                      deviceType: (log.deviceType ?? log.device_type ?? "") as string,
+                      accessedAt: new Date((log.accessedAt ?? log.accessed_at ?? Date.now()) as string | number),
+                    };
+                  });
+                  await tx.insert(accessLogs).values(batch);
+                  advance(batch.length, "Восстановление журнала", `Подписка «${name}»: журнал ${Math.min(offset + batch.length, subLogs.length)} из ${subLogs.length}`);
+                }
+
+                for (const entry of subReports) {
+                  const report = entry as Record<string, unknown>;
+                  await tx.insert(subscriptionReports).values({
+                    id: report.id as string,
+                    subscriptionId: insertData.id,
+                    message: report.message as string,
+                    type: report.type === "renewal" ? "renewal" : "ordinary",
+                    ip: (report.ip ?? "unknown") as string,
+                    createdAt: new Date((report.createdAt ?? report.created_at ?? Date.now()) as string | number),
+                    isRead: (report.isRead ?? report.is_read ?? false) as boolean,
+                  });
+                  advance(1, "Восстановление сообщений", `Подписка «${name}»: сообщение ${subReports.indexOf(entry) + 1} из ${subReports.length}`);
+                }
+              }
+              steps.push(`Подписки: ${data.subscriptions.length}`);
+            }
+          });
+
+          send({ type: "complete", progress: 100, message: "Все данные восстановлены!", steps });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Неизвестная ошибка восстановления";
+          send({ type: "error", message: `Ошибка восстановления: ${message}` });
+        } finally {
+          controller.close();
         }
+      })();
+    },
+  });
 
-        // Restore sources
-        if (subSources && Array.isArray(subSources)) {
-          for (const s of subSources) {
-            await tx.insert(remoteSources).values({
-              id: s.id,
-              subscriptionId: insertData.id,
-              url: s.url,
-              lastFetchedAt: s.lastFetchedAt || s.last_fetched_at
-                ? new Date(s.lastFetchedAt || s.last_fetched_at)
-                : null,
-              lastStatus: s.lastStatus ?? s.last_status ?? "pending",
-              selectedKeys: s.selectedKeys ?? s.selected_keys ?? [],
-              keyNames: s.keyNames ?? s.key_names ?? {},
-              createdAt: new Date(s.createdAt || s.created_at || Date.now()),
-            });
-          }
-        }
-
-        // Restore logs in batches to keep large backups fast without exceeding PostgreSQL's parameter limit.
-        if (subLogs && Array.isArray(subLogs)) {
-          const batchSize = 500;
-          for (let offset = 0; offset < subLogs.length; offset += batchSize) {
-            await tx.insert(accessLogs).values(
-              subLogs.slice(offset, offset + batchSize).map((l) => ({
-                id: l.id,
-                subscriptionId: insertData.id,
-                ip: l.ip,
-                userAgent: l.userAgent ?? l.user_agent ?? "",
-                deviceName: l.deviceName ?? l.device_name ?? "",
-                deviceType: l.deviceType ?? l.device_type ?? "",
-                accessedAt: new Date(l.accessedAt || l.accessed_at || Date.now()),
-              }))
-            );
-          }
-        }
-
-        // Restore reports (optional for backward compatibility)
-        if (subReports && Array.isArray(subReports)) {
-          for (const r of subReports) {
-            await tx.insert(subscriptionReports).values({
-              id: r.id,
-              subscriptionId: insertData.id,
-              message: r.message,
-              type: r.type === "renewal" ? "renewal" : "ordinary",
-              ip: r.ip ?? "unknown",
-              createdAt: new Date(r.createdAt || r.created_at || Date.now()),
-              isRead: r.isRead ?? r.is_read ?? false,
-            });
-          }
-        }
-      }
-      steps.push(`Подписки: ${data.subscriptions.length}`);
-    }
-    });
-
-    return NextResponse.json({
-      success: true,
-      steps,
-      message: "Бекап восстановлен",
-    });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : "Неизвестная ошибка";
-    return NextResponse.json({ error: `Ошибка: ${msg}` }, { status: 500 });
-  }
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store, no-transform",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

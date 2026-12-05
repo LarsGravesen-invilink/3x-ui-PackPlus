@@ -46,7 +46,7 @@ const USER_AGENTS = [
   "NekoBox/1.0",
   "Karing/1.0",
   "FlClash/0.8",
-  "Hiddify/2.0.0",
+  "Hiddify/2.0",
   "ClashMeta/1.0",
   "Clash.Meta/1.0",
   "clash-meta",
@@ -62,6 +62,9 @@ const USER_AGENTS = [
   "Happ/4.7.0",
   "SubManager/1.0",
 ];
+const REFRESH_USER_AGENTS = [USER_AGENTS[0], USER_AGENTS[1], "Happ/4.7.0"];
+const SOURCE_REFRESH_TIMEOUT_MS = 5000;
+const SOURCE_REFRESH_MAX_REDIRECTS = 1;
 
 export async function POST(
   _req: NextRequest,
@@ -102,9 +105,12 @@ export async function POST(
     let lastHttpStatus: number | null = null;
     let lastFetchError = "";
 
-    for (const ua of USER_AGENTS) {
+    for (const ua of REFRESH_USER_AGENTS) {
       try {
-        const response = await rawFetch(source.url, ua, { timeoutMs: 15000 });
+        const response = await rawFetch(source.url, ua, {
+          timeoutMs: SOURCE_REFRESH_TIMEOUT_MS,
+          maxRedirects: SOURCE_REFRESH_MAX_REDIRECTS,
+        });
         if (response.status < 200 || response.status >= 300) {
           lastHttpStatus = response.status;
           continue;

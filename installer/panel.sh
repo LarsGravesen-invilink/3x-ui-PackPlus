@@ -258,6 +258,18 @@ server {
         proxy_request_buffering off;
         proxy_buffering off;
     }
+    location ^~ /api/subscriptions/ {
+        rewrite ^ /$admin_path\$uri break;
+        proxy_pass http://127.0.0.1:$app_port;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 900s;
+        proxy_send_timeout 900s;
+        proxy_buffering off;
+    }
     location ^~ /api/ {
         rewrite ^ /$admin_path\$uri break;
         proxy_pass http://127.0.0.1:$app_port;
