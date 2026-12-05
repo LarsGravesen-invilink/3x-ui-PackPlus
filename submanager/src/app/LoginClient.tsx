@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import { fetchWithTimeout } from "@/lib/clientFetch";
 
 export default function LoginClient({ initialCfg }: { initialCfg: Record<string, string> }) {
   const [username, setUsername] = useState("");
@@ -11,21 +12,31 @@ export default function LoginClient({ initialCfg }: { initialCfg: Record<string,
   const [loading, setLoading] = useState(false);
   const [adminExists, setAdminExists] = useState<boolean | null>(null);
   const [checking, setChecking] = useState(true);
+  const [checkError, setCheckError] = useState(false);
   const router = useRouter();
 
-  useEffect(() => {
-    fetch("/api/auth/check")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.authenticated) {
-          router.push("/dashboard");
-          return;
-        }
-        setAdminExists(data.adminExists);
-        setChecking(false);
-      })
-      .catch(() => setChecking(false));
+  const checkSession = useCallback(async () => {
+    setChecking(true);
+    setCheckError(false);
+    try {
+      const response = await fetchWithTimeout("/api/auth/check");
+      if (!response.ok) throw new Error("Auth check failed");
+      const data = await response.json();
+      if (data.authenticated) {
+        router.push("/dashboard");
+        return;
+      }
+      setAdminExists(data.adminExists);
+    } catch {
+      setCheckError(true);
+    } finally {
+      setChecking(false);
+    }
   }, [router]);
+
+  useEffect(() => {
+    void checkSession();
+  }, [checkSession]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,7 +49,7 @@ export default function LoginClient({ initialCfg }: { initialCfg: Record<string,
 
     setLoading(true);
     try {
-      const res = await fetch("/api/auth/login", {
+      const res = await fetchWithTimeout("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
@@ -59,6 +70,20 @@ export default function LoginClient({ initialCfg }: { initialCfg: Record<string,
     return (
       <div className="min-h-screen flex items-center justify-center bg-graphite-950">
         <div className="w-8 h-8 border-2 border-accent-500 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (checkError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-graphite-950 px-4">
+        <div className="w-full max-w-md rounded-2xl border border-red-500/20 bg-graphite-900 p-6 text-center shadow-2xl">
+          <h1 className="text-xl font-semibold text-graphite-100">Сервер временно недоступен</h1>
+          <p className="mt-2 text-sm text-graphite-400">Проверка подключения не завершилась. Повторите попытку через несколько секунд.</p>
+          <button type="button" onClick={() => void checkSession()} className="mt-6 rounded-xl bg-gradient-to-r from-accent-500 to-accent-600 px-5 py-3 text-sm font-medium text-white transition-all hover:from-accent-600 hover:to-accent-700">
+            Повторить
+          </button>
+        </div>
       </div>
     );
   }

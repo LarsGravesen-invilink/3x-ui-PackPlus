@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, type TouchEvent } from "react";
 import { useRouter } from "next/navigation";
+import { fetchWithTimeout } from "@/lib/clientFetch";
 
 interface Subscription {
   id: string;
@@ -30,6 +31,7 @@ interface Report {
 export default function DashboardClient({ initialCfg }: { initialCfg: Record<string, string> }) {
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
   const [extendModal, setExtendModal] = useState<Subscription | null>(null);
   const [extendType, setExtendType] = useState<"months" | "days" | "hours">("days");
@@ -174,7 +176,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
     requestState.lastStartedAt = now;
     const sequence = ++requestState.sequence;
     try {
-      const res = await fetch("/api/subscriptions", { cache: "no-store" });
+      const res = await fetchWithTimeout("/api/subscriptions", { cache: "no-store" });
       if (res.status === 401) {
         router.push("/");
         return;
@@ -184,9 +186,12 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
       if (!Array.isArray(data)) throw new Error("Subscriptions response is not an array");
       if (dashboardMountedRef.current && sequence === subsRequestRef.current.sequence) {
         setSubs(data as Subscription[]);
+        setLoadError("");
       }
     } catch {
-      // Keep the last successful subscription snapshot visible.
+      if (dashboardMountedRef.current && sequence === subsRequestRef.current.sequence) {
+        setLoadError("Не удалось загрузить данные. Проверьте подключение и повторите попытку.");
+      }
     } finally {
       requestState.inFlight = false;
       if (dashboardMountedRef.current) setLoading(false);
@@ -223,7 +228,7 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
       if (inFlight) return;
       inFlight = true;
       try {
-        const response = await fetch("/api/system", { cache: "no-store" });
+        const response = await fetchWithTimeout("/api/system", { cache: "no-store" });
         if (!response.ok) return;
         const data = await response.json();
         if (active) setSysInfo(data);
@@ -491,6 +496,14 @@ export default function DashboardClient({ initialCfg }: { initialCfg: Record<str
             Создать подписку
           </button>
         </div>
+        {loadError && (
+          <div className="mb-6 flex flex-col gap-3 rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-300 sm:flex-row sm:items-center sm:justify-between">
+            <span>{loadError}</span>
+            <button type="button" onClick={() => void loadSubs(true)} className="shrink-0 rounded-lg border border-red-400/30 px-3 py-1.5 font-medium text-red-200 transition-colors hover:bg-red-500/10">
+              Повторить
+            </button>
+          </div>
+        )}
 
         {subs.length === 0 ? (
           <div className="text-center py-20 animate-fade-in">
