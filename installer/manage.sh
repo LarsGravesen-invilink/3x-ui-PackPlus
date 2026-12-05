@@ -336,6 +336,8 @@ prepare_submanager_stage() {
   install -d -m 750 -o root -g subscription-server "$stage/.next/standalone/public"
   cp -a "$stage/public/." "$stage/.next/standalone/public/"
   chown -R root:subscription-server "$stage"; chmod -R u=rwX,g=rX,o= "$stage"; chmod o+x "$stage" "$stage/.next" "$stage/.next/standalone" "$stage/.next/standalone/.next"
+  find "$stage/.next/standalone/.next/static" -type d -exec chmod 755 {} +
+  find "$stage/.next/standalone/.next/static" -type f -exec chmod 644 {} +
 }
 update_manager() {
   [[ ${INSTALL_MANAGER:-false} == true ]] || return
