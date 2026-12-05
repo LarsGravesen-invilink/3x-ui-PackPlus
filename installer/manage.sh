@@ -393,7 +393,9 @@ configure_manager_backup_import() {
   local add_import=1 add_subscription_routes=1
   grep -Fqx '    location = /api/backup/import {' "$target" && add_import=0
   grep -Fqx '    location ^~ /api/subscriptions/ {' "$target" && add_subscription_routes=0
-  ((add_import || add_subscription_routes)) || return
+  if (( ! add_import && ! add_subscription_routes )); then
+    return 0
+  fi
 
   tmp=$(mktemp "${target}.new.XXXXXX")
   if ! awk -v admin_path="$ADMIN_PATH" -v app_port="$APP_PORT" -v add_import="$add_import" -v add_subscription_routes="$add_subscription_routes" '
