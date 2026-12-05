@@ -353,6 +353,52 @@ update_manager() {
   fi
   rm -rf -- "$backup"; trap - RETURN
 }
+configure_manager_backup_import() {
+  [[ ${INSTALL_MANAGER:-false} == true ]] || return
+  local target tmp
+  target="/etc/nginx/sites-available/$MANAGER_DOMAIN"
+  [[ -f "$target" && -n ${ADMIN_PATH:-} && -n ${APP_PORT:-} ]] || fail 'Не удалось определить Nginx-маршрут SubManager для настройки импорта.'
+
+  if ! grep -Fqx '    client_max_body_size 0;' "$target"; then
+    tmp=$(mktemp "${target}.new.XXXXXX")
+    awk '
+      /^[[:space:]]*client_max_body_size [^;]+;$/ { next }
+      { print }
+      /^[[:space:]]*index index\.html;$/ { print "    client_max_body_size 0;" }
+    ' "$target" >"$tmp"
+    mv "$tmp" "$target"
+  fi
+
+  if grep -Fqx '    location = /api/backup/import {' "$target"; then
+    return
+  fi
+
+  tmp=$(mktemp "${target}.new.XXXXXX")
+  if ! awk -v admin_path="$ADMIN_PATH" -v app_port="$APP_PORT" '
+    /^[[:space:]]*location \^~ \/api\/ \{/ && !inserted {
+      print "    location = /api/backup/import {"
+      print "        rewrite ^ /" admin_path "$uri break;"
+      print "        proxy_pass http://127.0.0.1:" app_port ";"
+      print "        proxy_http_version 1.1;"
+      print "        proxy_set_header Host $host;"
+      print "        proxy_set_header X-Real-IP $remote_addr;"
+      print "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+      print "        proxy_set_header X-Forwarded-Proto https;"
+      print "        proxy_read_timeout 3600s;"
+      print "        proxy_send_timeout 3600s;"
+      print "        proxy_request_buffering off;"
+      print "        proxy_buffering off;"
+      print "    }"
+      inserted = 1
+    }
+    { print }
+    END { exit !inserted }
+  ' "$target" >"$tmp"; then
+    rm -f -- "$tmp"
+    fail 'Не удалось добавить маршрут импорта бекапов SubManager в Nginx.'
+  fi
+  mv "$tmp" "$target"
+}
 update_fileup() {
   [[ ${INSTALL_FILEUP:-false} == true ]] || return
   local stage backup port panel_path
@@ -489,6 +535,7 @@ update_all() {
   fi
   if [[ ${INSTALL_MANAGER:-false} == true ]]; then
     update_step 'Сборка и переключение SubManager' update_manager "$source/project"
+    update_step 'Настройка импорта резервных копий' configure_manager_backup_import
   fi
   if [[ ${INSTALL_FILEUP:-false} == true ]]; then
     printf '  %s•%s Подготовка маршрута FileUpShare' "$label" "$reset"

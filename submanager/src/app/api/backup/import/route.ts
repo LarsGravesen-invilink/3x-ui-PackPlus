@@ -31,22 +31,23 @@ export async function POST(req: Request) {
     const { data } = backup;
     const steps: string[] = [];
 
-    // 1. Restore settings
+    await db.transaction(async (tx) => {
+      // 1. Restore settings
     if (data.settings && Array.isArray(data.settings)) {
       for (const s of data.settings) {
-        const existing = await db
+        const existing = await tx
           .select()
           .from(settings)
           .where(eq(settings.key, s.key))
           .limit(1);
 
         if (existing.length > 0) {
-          await db
+          await tx
             .update(settings)
             .set({ value: s.value })
             .where(eq(settings.key, s.key));
         } else {
-          await db.insert(settings).values({ key: s.key, value: s.value });
+          await tx.insert(settings).values({ key: s.key, value: s.value });
         }
       }
       steps.push(`Настройки: ${data.settings.length}`);
@@ -54,11 +55,8 @@ export async function POST(req: Request) {
 
     // 2. Restore subscriptions
     if (data.subscriptions && Array.isArray(data.subscriptions)) {
-      // Delete all existing subscriptions (cascade deletes keys, sources, logs)
-      const existingSubs = await db.select().from(subscriptions);
-      for (const es of existingSubs) {
-        await db.delete(subscriptions).where(eq(subscriptions.id, es.id));
-      }
+      // Delete all existing subscriptions (cascade deletes keys, sources, logs).
+      await tx.delete(subscriptions);
 
       for (const sub of data.subscriptions) {
         const {
@@ -92,9 +90,18 @@ export async function POST(req: Request) {
              ? new Date(subData.accessResetAt || subData.access_reset_at)
              : null,
            logoUrl: subData.logoUrl ?? subData.logo_url ?? "",
-          logoSize: subData.logoSize ?? subData.logo_size ?? "medium",
-          pageTitle: subData.pageTitle ?? subData.page_title ?? "",
-          showExpiry: subData.showExpiry ?? subData.show_expiry ?? true,
+           logoSize: subData.logoSize ?? subData.logo_size ?? "medium",
+           pageTitle: subData.pageTitle ?? subData.page_title ?? "",
+           whatsNew: subData.whatsNew ?? subData.whats_new ?? "",
+           pauseReason: subData.pauseReason ?? subData.pause_reason ?? "",
+           backupKeys: Array.isArray(subData.backupKeys ?? subData.backup_keys)
+             ? (subData.backupKeys ?? subData.backup_keys)
+             : [],
+           extraConfigsTitle: subData.extraConfigsTitle ?? subData.extra_configs_title ?? "",
+           extraConfigs: Array.isArray(subData.extraConfigs ?? subData.extra_configs)
+             ? (subData.extraConfigs ?? subData.extra_configs)
+             : [],
+           showExpiry: subData.showExpiry ?? subData.show_expiry ?? true,
           showUpload: subData.showUpload ?? subData.show_upload ?? false,
           showDownload: subData.showDownload ?? subData.show_download ?? false,
           showTotal: subData.showTotal ?? subData.show_total ?? false,
@@ -103,12 +110,12 @@ export async function POST(req: Request) {
           usedDownloadGb: subData.usedDownloadGb ?? subData.used_download_gb ?? 0,
         };
 
-        await db.insert(subscriptions).values(insertData);
+        await tx.insert(subscriptions).values(insertData);
 
         // Restore keys
         if (subKeys && Array.isArray(subKeys)) {
           for (const k of subKeys) {
-            await db.insert(subscriptionKeys).values({
+            await tx.insert(subscriptionKeys).values({
               id: k.id,
               subscriptionId: insertData.id,
               keyValue: k.keyValue ?? k.key_value,
@@ -127,7 +134,7 @@ export async function POST(req: Request) {
         // Restore sources
         if (subSources && Array.isArray(subSources)) {
           for (const s of subSources) {
-            await db.insert(remoteSources).values({
+            await tx.insert(remoteSources).values({
               id: s.id,
               subscriptionId: insertData.id,
               url: s.url,
@@ -142,25 +149,28 @@ export async function POST(req: Request) {
           }
         }
 
-        // Restore logs
+        // Restore logs in batches to keep large backups fast without exceeding PostgreSQL's parameter limit.
         if (subLogs && Array.isArray(subLogs)) {
-          for (const l of subLogs) {
-            await db.insert(accessLogs).values({
-              id: l.id,
-              subscriptionId: insertData.id,
-              ip: l.ip,
-              userAgent: l.userAgent ?? l.user_agent ?? "",
-              deviceName: l.deviceName ?? l.device_name ?? "",
-              deviceType: l.deviceType ?? l.device_type ?? "",
-              accessedAt: new Date(l.accessedAt || l.accessed_at || Date.now()),
-            });
+          const batchSize = 500;
+          for (let offset = 0; offset < subLogs.length; offset += batchSize) {
+            await tx.insert(accessLogs).values(
+              subLogs.slice(offset, offset + batchSize).map((l) => ({
+                id: l.id,
+                subscriptionId: insertData.id,
+                ip: l.ip,
+                userAgent: l.userAgent ?? l.user_agent ?? "",
+                deviceName: l.deviceName ?? l.device_name ?? "",
+                deviceType: l.deviceType ?? l.device_type ?? "",
+                accessedAt: new Date(l.accessedAt || l.accessed_at || Date.now()),
+              }))
+            );
           }
         }
 
         // Restore reports (optional for backward compatibility)
         if (subReports && Array.isArray(subReports)) {
           for (const r of subReports) {
-            await db.insert(subscriptionReports).values({
+            await tx.insert(subscriptionReports).values({
               id: r.id,
               subscriptionId: insertData.id,
               message: r.message,
@@ -174,6 +184,7 @@ export async function POST(req: Request) {
       }
       steps.push(`Подписки: ${data.subscriptions.length}`);
     }
+    });
 
     return NextResponse.json({
       success: true,

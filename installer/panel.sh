@@ -206,6 +206,7 @@ server {
     server_name $manager_domain;
     root $manager_root;
     index index.html;
+    client_max_body_size 0;
     real_ip_header proxy_protocol;
     set_real_ip_from 127.0.0.1;
     ssl_certificate /etc/letsencrypt/live/$manager_domain/fullchain.pem;
@@ -244,6 +245,19 @@ server {
 
     # The SubManager UI uses absolute /api paths. They are internally routed to its secret basePath.
     location = /api/cron/update { return 404; }
+    location = /api/backup/import {
+        rewrite ^ /$admin_path\$uri break;
+        proxy_pass http://127.0.0.1:$app_port;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_request_buffering off;
+        proxy_buffering off;
+    }
     location ^~ /api/ {
         rewrite ^ /$admin_path\$uri break;
         proxy_pass http://127.0.0.1:$app_port;

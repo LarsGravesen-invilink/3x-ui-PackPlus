@@ -265,8 +265,24 @@ export default function SettingsPage() {
       setBackupProgress(80);
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Ошибка восстановления");
+        const body = await res.text();
+        let message = `Ошибка восстановления (HTTP ${res.status})`;
+        try {
+          const errorData: unknown = JSON.parse(body);
+          if (
+            typeof errorData === "object" &&
+            errorData !== null &&
+            "error" in errorData &&
+            typeof errorData.error === "string"
+          ) {
+            message = errorData.error;
+          }
+        } catch {
+          if (res.status === 413) {
+            message = "Сервер отклонил файл из-за превышения допустимого размера (HTTP 413)";
+          }
+        }
+        throw new Error(message);
       }
 
       const result = await res.json();
