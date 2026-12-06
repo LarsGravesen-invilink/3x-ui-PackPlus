@@ -173,7 +173,10 @@ installation_message() {
 run_stage() {
   local number=$1 label=$2 pid message
   message=$(installation_message "$label")
-  render_step ''
+  printf '\n'
+  header_line
+  printf '%s%s%s\n' "$c_title" "$number" "$c_reset"
+  line
   printf 'Выполняется загрузка, установка и настройка компонентов.\n\n'
   printf '%s%s%s\n' "$c_label" "$message" "$c_reset"
   printf '%sПожалуйста, дождитесь окончания. Не закрывайте терминал\n' "$c_warn"

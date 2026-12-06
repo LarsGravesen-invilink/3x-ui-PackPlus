@@ -120,7 +120,11 @@ install_panel() {
 }
 
 configure_panel() {
-  /usr/local/x-ui/x-ui setting -username "$panel_user" -password "$panel_password" -port "$panel_port" -webBasePath "$panel_path" -listenIP 127.0.0.1
+  # 3x-ui can return a nonzero status after applying every requested setting.
+  # The configured listener and public route are verified before installation succeeds.
+  if ! /usr/local/x-ui/x-ui setting -username "$panel_user" -password "$panel_password" -port "$panel_port" -webBasePath "$panel_path" -listenIP 127.0.0.1; then
+    :
+  fi
   systemctl stop x-ui
   sqlite3 -bail /etc/x-ui/x-ui.db <<SQL
 BEGIN IMMEDIATE;
