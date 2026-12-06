@@ -30,8 +30,6 @@ app_port=""
 panel_version=""
 log_file=/var/log/subscription-server-install.log
 interactive=false
-ui_alt_screen=false
-ui_owner_pid=""
 dns_server_ip=""
 domain_dns_result='DNS-тест пройден'
 domain_error=""
@@ -99,24 +97,12 @@ header_line() {
 clear_terminal() {
   [[ "$interactive" == true ]] && printf '\033[2J\033[H'
 }
-supports_alt_screen() {
-  [[ ${PACKPLUS_ALT_SCREEN:-true} == true ]] || return 1
-  case "${TERM:-}" in
-    xterm*|screen*|tmux*|rxvt*|alacritty*|kitty*|wezterm*|foot*|vte*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
 enter_installer_screen() {
-  if [[ "$interactive" == true ]] && supports_alt_screen; then
-    ui_owner_pid=$BASHPID
-    ui_alt_screen=true
-    printf '\033[?1049h\033[2J\033[H'
-  fi
+  # Keep the installer output in the user's terminal so the final access summary
+  # remains visible after installation completes.
+  return 0
 }
 leave_installer_screen() {
-  if [[ "$ui_alt_screen" == true && "$BASHPID" == "$ui_owner_pid" ]]; then
-    printf '\033[?1049l'
-  fi
   return 0
 }
 static_header() {
@@ -758,6 +744,11 @@ confirm_configuration() {
     else
       printf 'SubManager: %sвыключено%s\n' "$c_error" "$c_reset"
     fi
+    if [[ "$install_fileup" == true ]]; then
+      printf 'FileUpShare: %sвключено%s\n' "$c_ok" "$c_reset"
+    else
+      printf 'FileUpShare: %sвыключено%s\n' "$c_error" "$c_reset"
+    fi
     printf '\n'
     if [[ "$install_panel" == true ]]; then
       printf 'Домен веб-сайта: %s%s%s\n' "$c_ok" "$site_domain" "$c_reset"
@@ -804,7 +795,13 @@ collect_input() {
         if configure_domains; then stage=3; else stage=1; fi
         ;;
       3)
-        if configure_landing_page; then stage=4; else stage=2; fi
+        if [[ "$install_panel" != true && "$install_manager" != true ]]; then
+          stage=4
+        elif configure_landing_page; then
+          stage=4
+        else
+          stage=2
+        fi
         ;;
       4)
         if configure_manager; then stage=5; else stage=3; fi
@@ -859,7 +856,9 @@ install_packages() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
   apt-get install -y --no-install-recommends "${packages[@]}"
-  [[ "$install_manager" == true || "$install_fileup" == true ]] && install_nodejs
+  if [[ "$install_manager" == true || "$install_fileup" == true ]]; then
+    install_nodejs
+  fi
 }
 
 prepare_database() {

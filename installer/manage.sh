@@ -552,13 +552,47 @@ activate_fileup_path_migration() {
   fileup_app_backup=''
   printf '[%s] migrated FileUpShare panel to its secret path\n' "$(date -Is)" >>"$log_file"
 }
+validate_update_state() {
+  local flag enabled=0
+  for flag in INSTALL_PANEL INSTALL_MANAGER INSTALL_FILEUP; do
+    case "${!flag:-false}" in
+      true) enabled=$((enabled + 1)) ;;
+      false) ;;
+      *) fail "Некорректное состояние компонента $flag." ;;
+    esac
+  done
+  ((enabled > 0)) || fail 'В сохранённой конфигурации нет установленных компонентов.'
+
+  if [[ ${INSTALL_PANEL:-false} == true ]]; then
+    [[ -x /usr/local/x-ui/x-ui && -s /etc/x-ui/x-ui.db && -r "$config_dir/panel.env" ]] || fail '3x-ui отмечен как установленный, но его служебные файлы не найдены. Обновление остановлено без изменений.'
+    systemctl cat x-ui.service >/dev/null 2>&1 || fail '3x-ui отмечен как установленный, но служба x-ui не найдена. Обновление остановлено без изменений.'
+  fi
+  if [[ ${INSTALL_MANAGER:-false} == true ]]; then
+    [[ -d /opt/subscription-server && -r "$config_dir/server.env" ]] || fail 'SubManager отмечен как установленный, но его служебные файлы не найдены. Обновление остановлено без изменений.'
+    systemctl cat subscription-server.service >/dev/null 2>&1 || fail 'SubManager отмечен как установленный, но его служба не найдена. Обновление остановлено без изменений.'
+  fi
+  if [[ ${INSTALL_FILEUP:-false} == true ]]; then
+    [[ -d /opt/fileupshare && -n ${FILEUP_PORT:-} && -n ${FILEUP_PANEL_DOMAIN:-} && -n ${FILEUP_PUBLIC_DOMAIN:-} ]] || fail 'FileUpShare отмечен как установленный, но его служебные файлы не найдены. Обновление остановлено без изменений.'
+    systemctl cat fileupshare.service >/dev/null 2>&1 || fail 'FileUpShare отмечен как установленный, но его служба не найдена. Обновление остановлено без изменений.'
+  fi
+}
+update_scope() {
+  printf 'Будут обновлены только установленные компоненты:\n'
+  [[ ${INSTALL_PANEL:-false} == true ]] && printf '  • 3x-ui\n'
+  [[ ${INSTALL_MANAGER:-false} == true ]] && printf '  • SubManager\n'
+  [[ ${INSTALL_FILEUP:-false} == true ]] && printf '  • FileUpShare\n'
+  printf '\n'
+}
 update_all() {
-  load_state; [[ -r "$project_file" ]] || fail 'Не найден источник проекта для обновления. Переустановите PackPlus из публичного репозитория.'; source "$project_file"
+  load_state
+  validate_update_state
+  [[ -r "$project_file" ]] || fail 'Не найден источник проекта для обновления. Переустановите PackPlus из публичного репозитория.'; source "$project_file"
   [[ ${PROJECT_REPO:-} =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && ${PROJECT_REF:-} =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || fail 'Некорректные данные источника обновления.'
   touch "$log_file"; chmod 600 "$log_file"; printf '\n[%s] update started\n' "$(date -Is)" >>"$log_file"
   header
   printf '%sОбновление PackPlus%s\n' "$title" "$reset"
   line
+  update_scope
   printf 'Подробный журнал: %s\n\n' "$log_file"
   local source; source=$(mktemp -d /tmp/packplus-update.XXXXXX); trap 'rm -rf -- "$source"' RETURN
   update_step 'Загрузка выбранной версии из GitHub' git clone --depth 1 --branch "$PROJECT_REF" "https://github.com/$PROJECT_REPO.git" "$source/project"
