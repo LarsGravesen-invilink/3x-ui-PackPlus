@@ -64,7 +64,8 @@ ui_init() {
     interactive=true
     c_reset=$'\033[0m'
     c_title=$'\033[1;38;5;51m'
-    c_label=$'\033[1;38;5;51m'
+    c_label=$'\033[1;97m'
+    c_value=$'\033[1;38;5;51m'
     c_ok=$'\033[1;38;5;46m'
     c_warn=$'\033[1;38;5;226m'
     c_error=$'\033[1;38;5;203m'
@@ -75,6 +76,7 @@ ui_init() {
     c_reset=""
     c_title=""
     c_label=""
+    c_value=""
     c_ok=""
     c_warn=""
     c_error=""
@@ -130,26 +132,30 @@ ok() { printf '%sГОТОВО%s %s\n' "$c_ok" "$c_reset" "$1"; }
 warn() { printf '%sВНИМАНИЕ%s %s\n' "$c_warn" "$c_reset" "$1" >&2; }
 fail() { printf '%sОШИБКА%s %s\n' "$c_error" "$c_reset" "$1" >&2; exit 1; }
 
-access_block_row() {
-  local value=$1 length padding
-  length=$(printf '%s' "$value" | wc -m)
-  padding=$((66 - length))
-  ((padding >= 0)) || padding=0
-  printf '%s│%s  %s%*s%s│%s\n' "$c_label" "$c_reset" "$value" "$padding" '' "$c_label" "$c_reset"
+stage_row() {
+  local label=$1 status=$2 color=$3 width=58 dot_count dots
+  local label_length
+  label_length=$(printf '%s' "$label" | wc -m)
+  dot_count=$((width - label_length))
+  ((dot_count >= 3)) || dot_count=3
+  printf -v dots '%*s' "$dot_count" ''
+  dots=${dots// /.}
+  printf '%s%s%s%s %s%s%s\n' "$c_label" "$label" "$c_muted" "$dots" "$color" "$status" "$c_reset"
+}
+
+access_row() {
+  local label=$1 value=$2
+  printf '%s%s:%s %s%s%s\n' "$c_label" "$label" "$c_reset" "$c_value" "$value" "$c_reset"
 }
 
 access_block() {
   local title=$1
   shift
-  printf '\n'
-  header_line
-  printf '%s%s%s\n' "$c_label" "$title" "$c_reset"
-  line
+  printf '\n%s%s%s\n' "$c_label" "$title" "$c_reset"
   while (($#)); do
-    printf '  %s\n' "$1"
+    access_row "${1%%|*}" "${1#*|}"
     shift
   done
-  header_line
 }
 
 init_log() {
@@ -173,18 +179,18 @@ installation_message() {
 run_stage() {
   local section=$1 label=$2 pid
   shift 2
-  printf '%-52s %sВЫПОЛНЯЕТСЯ%s' "$label" "$c_warn" "$c_reset"
+  stage_row "$label" 'ВЫПОЛНЯЕТСЯ' "$c_warn"
   "$@" >>"$log_file" 2>&1 &
   pid=$!
   while kill -0 "$pid" >/dev/null 2>&1; do
     sleep 5
   done
   if wait "$pid"; then
-    printf '\r\033[2K%-52s %sГОТОВО%s\n' "$label" "$c_ok" "$c_reset"
+    stage_row "$label" 'ГОТОВО' "$c_ok"
     return 0
   fi
 
-  printf '\r\033[2K%-52s %sОШИБКА%s\n' "$label" "$c_error" "$c_reset"
+  stage_row "$label" 'ОШИБКА' "$c_error"
   local last_log_line
   last_log_line=$(tail -n 1 "$log_file" 2>/dev/null || true)
   last_log_line=${last_log_line%.}
@@ -1103,6 +1109,7 @@ main() {
   run_stage 'Проверка системы' 'Проверка операционной системы' check_os
   prepare_component_options
   collect_input
+  clear_terminal
   run_stage 'Проверка сервера' 'Проверка конфликтующих установок' check_clean_host
   run_stage 'Проверка DNS' 'Проверка DNS-записей' validate_dns
   record_managed_packages
@@ -1135,7 +1142,9 @@ main() {
   write_access_summary
   install_management_tools
   [[ "$landing_page_mode" == custom ]] && rm -f "$landing_page_file"
-  render_step 'Установка завершена'
+  clear_terminal
+  printf '%sУстановка завершена%s\n' "$c_title" "$c_reset"
+  line
   local result_panel_path="" result_panel_user="" result_panel_password="" result_panel_version="" result_links_path=""
   if [[ "$install_panel" == true ]]; then
     result_panel_path=$(awk -F= '/^PANEL_PATH=/{print $2}' /etc/subscription-server/panel.env)
@@ -1144,28 +1153,28 @@ main() {
     result_panel_version=$(awk -F= '/^PANEL_VERSION=/{print $2}' /etc/subscription-server/panel.env)
     result_links_path=$(awk -F= '/^LINKS_PATH=/{print $2}' /etc/subscription-server/panel.env)
     access_block '3x-ui: панель, заглушка и подписки' \
-      "Сайт и заглушка: https://$site_domain/" \
-      "Панель 3x-ui: https://$panel_domain/$result_panel_path/" \
-      "Подписки клиентов: https://$links_domain/$result_links_path/<Sub-ID>" \
-      "Логин: $result_panel_user" \
-      "Пароль: $result_panel_password" \
-      "Страница-заглушка: /var/www/3x-ui-packplus/index.html" \
-      "Версия 3x-ui: $result_panel_version"
+      "Сайт и заглушка|https://$site_domain/" \
+      "Панель 3x-ui|https://$panel_domain/$result_panel_path/" \
+      "Подписки клиентов|https://$links_domain/$result_links_path/<Sub-ID>" \
+      "Логин|$result_panel_user" \
+      "Пароль|$result_panel_password" \
+      'Страница-заглушка|/var/www/3x-ui-packplus/index.html' \
+      "Версия 3x-ui|$result_panel_version"
   fi
   [[ "$install_panel" == true && "$install_manager" == true ]] && line
   if [[ "$install_manager" == true ]]; then
     access_block 'SubManager: панель и заглушка' \
-      "Сайт и заглушка: https://$manager_domain/" \
-      "Панель SubManager: https://$manager_domain/$admin_path/" \
-      "Логин: $admin_username" \
-      "Пароль: $admin_password" \
-      "Страница-заглушка: /var/www/3x-ui-packplus/index.html" \
-      'Публичные ссылки: доступны после создания первой подписки'
+      "Сайт и заглушка|https://$manager_domain/" \
+      "Панель SubManager|https://$manager_domain/$admin_path/" \
+      "Логин|$admin_username" \
+      "Пароль|$admin_password" \
+      'Страница-заглушка|/var/www/3x-ui-packplus/index.html' \
+      'Публичные ссылки|доступны после создания первой подписки'
   fi
   if [[ "$install_fileup" == true ]]; then
     access_block 'FileUpShare: панель управления' \
-      "Панель FileUpShare: https://$fileup_panel_domain/$fileup_panel_path/" \
-      'Логин и пароль: задаются при первом входе'
+      "Панель FileUpShare|https://$fileup_panel_domain/$fileup_panel_path/" \
+      'Логин и пароль|задаются при первом входе'
   fi
   printf '\n%sВнимание! Скопируйте и сохраните эти данные перед выходом.%s\n' "$c_warn" "$c_reset"
   printf 'Повторный показ данных — выполните на сервере: %ssudo packplus%s\n' "$c_bold" "$c_reset"
