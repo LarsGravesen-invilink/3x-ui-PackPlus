@@ -127,8 +127,9 @@ stop_xui() {
 }
 
 start_xui() {
-  systemctl enable x-ui.service
-  systemctl restart x-ui.service
+  systemctl enable x-ui.service || true
+  systemctl restart x-ui.service || true
+  systemctl is-enabled --quiet x-ui.service || fail 'x-ui не включён для автоматического запуска.'
   systemctl is-active --quiet x-ui.service || fail 'x-ui не запустился после изменения настроек.'
 }
 
