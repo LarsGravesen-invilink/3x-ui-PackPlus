@@ -171,35 +171,27 @@ installation_message() {
 }
 
 run_stage() {
-  local number=$1 label=$2 pid message
-  message=$(installation_message "$label")
-  printf '\n'
-  header_line
-  printf '%s%s%s\n' "$c_title" "$number" "$c_reset"
-  line
-  printf 'Выполняется загрузка, установка и настройка компонентов.\n\n'
-  printf '%s%s%s\n' "$c_label" "$message" "$c_reset"
-  printf '%sПожалуйста, дождитесь окончания. Не закрывайте терминал\n' "$c_warn"
-  printf 'и не прерывайте установку.%s\n' "$c_reset"
-  printf '%sВыполняется%s' "$c_muted" "$c_reset"
+  local section=$1 label=$2 pid
   shift 2
+  printf '%-52s %sВЫПОЛНЯЕТСЯ%s' "$label" "$c_warn" "$c_reset"
   "$@" >>"$log_file" 2>&1 &
   pid=$!
   while kill -0 "$pid" >/dev/null 2>&1; do
     sleep 5
-    kill -0 "$pid" >/dev/null 2>&1 && printf '.'
   done
-  printf '\n'
-  wait "$pid" || {
-    local last_log_line
-    last_log_line=$(tail -n 1 "$log_file" 2>/dev/null || true)
-    last_log_line=${last_log_line%.}
-    if [[ -n "$last_log_line" ]]; then
-      fail "Этап «$label» завершился с ошибкой: $last_log_line. Журнал: $log_file"
-    fi
-    fail "Этап «$label» завершился с ошибкой. Журнал: $log_file"
-  }
-  ok "$label"
+  if wait "$pid"; then
+    printf '\r\033[2K%-52s %sГОТОВО%s\n' "$label" "$c_ok" "$c_reset"
+    return 0
+  fi
+
+  printf '\r\033[2K%-52s %sОШИБКА%s\n' "$label" "$c_error" "$c_reset"
+  local last_log_line
+  last_log_line=$(tail -n 1 "$log_file" 2>/dev/null || true)
+  last_log_line=${last_log_line%.}
+  if [[ -n "$last_log_line" ]]; then
+    fail "Этап «$label» завершился с ошибкой: $last_log_line. Журнал: $log_file"
+  fi
+  fail "Этап «$label» завершился с ошибкой. Журнал: $log_file"
 }
 
 check_os() {

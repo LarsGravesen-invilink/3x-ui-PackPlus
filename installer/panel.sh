@@ -119,26 +119,38 @@ install_panel() {
   [[ -x /usr/local/x-ui/x-ui && -s /etc/x-ui/x-ui.db ]] || fail "3x-UI installation did not create the expected files."
 }
 
+stop_xui() {
+  systemctl stop x-ui.service || true
+  if systemctl is-active --quiet x-ui.service; then
+    fail 'Не удалось остановить x-ui перед изменением его настроек.'
+  fi
+}
+
+start_xui() {
+  systemctl enable x-ui.service
+  systemctl restart x-ui.service
+  systemctl is-active --quiet x-ui.service || fail 'x-ui не запустился после изменения настроек.'
+}
+
 configure_panel() {
   # 3x-ui can return a nonzero status after applying every requested setting.
   # The configured listener and public route are verified before installation succeeds.
   if ! /usr/local/x-ui/x-ui setting -username "$panel_user" -password "$panel_password" -port "$panel_port" -webBasePath "$panel_path" -listenIP 127.0.0.1; then
     :
   fi
-  systemctl stop x-ui
+  stop_xui
   sqlite3 -bail /etc/x-ui/x-ui.db <<SQL
 BEGIN IMMEDIATE;
 UPDATE settings SET value='' WHERE key IN ('webCertFile','webKeyFile');
 INSERT OR REPLACE INTO settings(key,value) VALUES ('webDomain','$panel_domain');
 COMMIT;
 SQL
-  systemctl enable x-ui.service
-  systemctl restart x-ui
+  start_xui
 }
 
 configure_links_service() {
   [[ -f /etc/x-ui/x-ui.db ]] || fail 'База данных 3x-ui не найдена.'
-  systemctl stop x-ui
+  stop_xui
   sqlite3 -bail /etc/x-ui/x-ui.db <<SQL
 BEGIN IMMEDIATE;
 DELETE FROM settings WHERE key IN (
@@ -171,7 +183,7 @@ INSERT INTO settings(key,value) VALUES
 COMMIT;
 SQL
   [[ "$(sqlite3 /etc/x-ui/x-ui.db "SELECT COUNT(*) FROM settings WHERE key IN ('subEnable','subListen','subPort','subPath','subDomain','subCertFile','subKeyFile','subURI','subJsonPath','subJsonURI','subClashPath','subClashURI');")" == 12 && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subEnable';")" == true && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subListen';")" == 127.0.0.1 && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subPort';")" == "$links_port" && "$(sqlite3 /etc/x-ui/x-ui.db "SELECT value FROM settings WHERE key='subURI';")" == "https://$links_domain/$links_path/" ]] || fail 'Не удалось настроить сервер подписок 3x-ui.'
-  systemctl restart x-ui
+  start_xui
 }
 
 write_stream_config() {
