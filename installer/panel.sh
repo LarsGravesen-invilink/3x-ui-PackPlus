@@ -230,7 +230,7 @@ EOF
 }
 
 write_manager_config() {
-  has_manager || return
+  has_manager || return 0
   cat >"/etc/nginx/sites-available/$manager_domain" <<EOF
 server {
     listen 127.0.0.1:$manager_backend_port ssl proxy_protocol;
@@ -337,7 +337,7 @@ EOF
 }
 
 write_fileup_config() {
-  has_fileup || return
+  has_fileup || return 0
   cat >"/etc/nginx/sites-available/$fileup_panel_domain" <<EOF
 server {
     listen 127.0.0.1:$fileup_backend_port ssl proxy_protocol;
