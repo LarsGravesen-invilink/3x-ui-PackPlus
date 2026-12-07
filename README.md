@@ -18,12 +18,6 @@ curl -fsSL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-PackPlu
 
 Установщик сам загрузит исходный код, установит `git` при необходимости и откроет интерактивное меню компонентов. Не используйте `curl | sudo bash`: такой запуск передаёт stdin в скрипт и блокирует управление стрелками и Enter в меню.
 
-Для установки зафиксированной версии замените `main` на тег в обоих местах команды:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/LarsGravesen-invilink/3x-ui-PackPlus/v1.0.0/install.sh -o /tmp/packplus-install.sh && sudo bash /tmp/packplus-install.sh --repo LarsGravesen-invilink/3x-ui-PackPlus --ref v1.0.0 && rm -f /tmp/packplus-install.sh
-```
-
 ## Требования
 
 - Ubuntu 24.04/26.04 или Debian 12/13;
